@@ -84,6 +84,18 @@
   gap: 8px;
 }
 
+.export-theme-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.res-btn-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .res-btn {
   background: #f8fafc;
   border: 1.5px solid #cbd5e1;
@@ -645,5 +657,179 @@
 
 .open-sample-btn:hover {
   background: #059669;
+}
+
+/* ==========================================================================
+   Offscreen PDF Export Theme Tokens (Light & Dark)
+   ========================================================================== */
+.notebook-sheet.mybook-export-light {
+  --paper-bg: #ffffff;
+  --text-main: #0f172a;
+  --text-muted: #64748b;
+  --ruled-line-color: rgba(186, 215, 248, 0.85);
+  --header-line-color: rgba(186, 215, 248, 0.95);
+  --obsidian-green: #10b981;
+  --obsidian-bg-tint: rgba(16, 185, 129, 0.06);
+  color: #0f172a;
+}
+
+.notebook-sheet.mybook-export-dark {
+  --paper-bg: #1e2128;
+  --text-main: #e2e8f0;
+  --text-muted: #94a3b8;
+  --ruled-line-color: rgba(148, 163, 184, 0.16);
+  --header-line-color: rgba(148, 163, 184, 0.24);
+  --obsidian-green: #34d399;
+  --obsidian-bg-tint: rgba(52, 211, 153, 0.1);
+  background-color: #1e2128;
+  color: #e2e8f0;
+}
+
+.notebook-sheet.mybook-export-dark.pattern-ruled {
+  background-color: #1e2128;
+  background-image: linear-gradient(
+    to bottom,
+    transparent 31px,
+    rgba(148, 163, 184, 0.16) 31px,
+    rgba(148, 163, 184, 0.16) 32px
+  );
+}
+
+.notebook-sheet.mybook-export-dark.pattern-grid {
+  background-color: #1e2128;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.12) 1px, transparent 1px);
+}
+
+.notebook-sheet.mybook-export-dark.pattern-dots {
+  background-color: #1e2128;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.28) 1px, transparent 1px);
+}
+
+.notebook-sheet.mybook-export-dark.pattern-blank {
+  background-color: #1e2128;
+}
+
+.notebook-sheet.mybook-export-dark .notebook-header-line {
+  background: rgba(148, 163, 184, 0.24);
+}
+
+.notebook-sheet.mybook-export-dark .notebook-footer {
+  color: #64748b;
+}
+
+.notebook-sheet.mybook-export-dark .notebook-textbox.is-framed {
+  background: #252932;
+  border-color: #374151;
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.45),
+    0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body {
+  color: #e2e8f0;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body h1,
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body h2 {
+  color: #f8fafc;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body h3 {
+  color: #e2e8f0;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body strong {
+  color: #f8fafc;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body hr {
+  border-color: #334155;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body blockquote {
+  color: #cbd5e1;
+  border-left-color: #475569;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body table th,
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body table td {
+  border-color: #334155;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body table th {
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body :not(pre) > code {
+  background: rgba(148, 163, 184, 0.16);
+  color: #f1f5f9;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-checkbox-box {
+  background: #161922;
+  border-color: #64748b;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-checkbox-box.checked {
+  background-color: #10b981;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.notebook-sheet.mybook-export-dark .task-done {
+  color: #64748b;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-wikilink,
+.notebook-sheet.mybook-export-dark .obsidian-markdown-body a,
+.notebook-sheet.mybook-export-dark .obsidian-arrow {
+  color: #34d399;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-highlight {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-callout {
+  border-left-color: #34d399;
+  background: rgba(52, 211, 153, 0.1);
+}
+
+.notebook-sheet.mybook-export-dark .callout-chevron {
+  color: #34d399;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-code-card {
+  background: #161922;
+  border-color: #2f3644;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+
+.notebook-sheet.mybook-export-dark .code-card-header {
+  background: #1d212c;
+  border-bottom-color: #2f3644;
+  color: #94a3b8;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-code-card pre {
+  color: #e2e8f0;
+}
+
+.notebook-sheet.mybook-export-dark .obsidian-embedded-image {
+  border-color: #334155;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+}
+
+.notebook-sheet.mybook-export-dark .empty-placeholder {
+  color: #64748b;
+}
+
+.notebook-sheet.mybook-export-dark .katex {
+  color: #e2e8f0;
 }
 

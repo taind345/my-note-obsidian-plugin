@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import {
   MousePointer, Pen, Highlighter, Eraser, Minus, ArrowUpRight,
   Square, Circle, Type, Lock, Unlock, Plus, ZoomIn, ZoomOut, RotateCcw, RotateCw,
-  Maximize, Download, Check, AlignJustify, Grid,
+  Maximize, Download, Check, AlignJustify, Grid, Sun, Moon,
 } from 'lucide-react'
 import type { ToolType, PaperPattern } from '@/shared/types/notebook'
 import type { WidthDef } from '@/shared/lib/tools-config'
@@ -36,6 +36,8 @@ interface MiniToolbarProps {
   onFitZoom: () => void
   onAddPage: () => void
   onExportPdf: () => void
+  isDark?: boolean
+  onToggleDarkMode?: () => void
 }
 
 /** Nấc nét riêng của plugin — ngòi 2 và ngòi 3 giảm còn 70% (2px -> 1.4px, 4px -> 2.8px) */
@@ -142,8 +144,8 @@ export function MiniToolbar(p: MiniToolbarProps) {
       <div className="tool-divider" />
 
       {/* 3. BẢNG MÀU & ĐỘ DÀY NÉT */}
-      <ColorSwatches value={p.strokeColor} onChange={p.onChangeColor} />
-      <WidthPicker value={p.strokeWidth} onChange={p.onChangeWidth} compact widths={WIDTHS} strokeColor={p.strokeColor} />
+      <ColorSwatches value={p.strokeColor} onChange={p.onChangeColor} darkMode={p.isDark} />
+      <WidthPicker value={p.strokeWidth} onChange={p.onChangeWidth} compact widths={WIDTHS} strokeColor={p.strokeColor} darkMode={p.isDark} />
 
       <div className="tool-divider" />
 
@@ -241,6 +243,16 @@ export function MiniToolbar(p: MiniToolbarProps) {
         </div>
 
         <div className="mini-actions-group">
+          {p.onToggleDarkMode && (
+            <button
+              type="button"
+              className={`tool-button theme-toggle-btn ${p.isDark ? 'is-dark' : ''}`}
+              title={p.isDark ? t.switchToLight : t.switchToDark}
+              onClick={p.onToggleDarkMode}
+            >
+              {p.isDark ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
+          )}
           <button
             type="button"
             className="tool-button"

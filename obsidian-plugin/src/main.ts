@@ -14,11 +14,15 @@ import {
 import { getEmptyNotebook } from '@/services/storage'
 import { MyBookNotebook, MyBookErrorBoundary } from './MyBookNotebook'
 import { around } from './around'
-import { type Language, getT } from './i18n'
+import { type Language, type ThemeMode, getT } from './i18n'
+
+export type { ThemeMode }
 
 export interface MyBookSettings {
   /** Ngôn ngữ hiển thị giao diện: 'en' (mặc định) | 'vi' */
   language: Language
+  /** Chế độ giao diện: 'auto' (theo Obsidian) | 'light' | 'dark' */
+  themeMode: ThemeMode
   /** Thư mục lưu ảnh khi paste vào vở (để trống = dùng theo cài đặt mặc định của Obsidian) */
   attachmentFolder: string
   /** Phông chữ mặc định khi tạo vở mới: 'cascadia' | 'dfvn-excalidraw' | 'handwriting' | 'sans' | 'serif' | 'custom' */
@@ -31,6 +35,7 @@ export interface MyBookSettings {
 
 export const DEFAULT_SETTINGS: MyBookSettings = {
   language: 'en',
+  themeMode: 'auto',
   attachmentFolder: '',
   defaultFontFamily: 'cascadia',
   customFontPath: '0_Excalidraw/font/DFVN-Excalifont.ttf',
@@ -112,6 +117,22 @@ export default class MyBookPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings)
+  }
+
+  isDarkModeActive(): boolean {
+    const mode = this.settings.themeMode || 'auto'
+    if (mode === 'dark') return true
+    if (mode === 'light') return false
+    return document.body.classList.contains('theme-dark')
+  }
+
+  async setThemeMode(mode: ThemeMode): Promise<void> {
+    this.settings.themeMode = mode
+    try {
+      localStorage.setItem('mybook:theme_mode', mode)
+    } catch {}
+    await this.saveSettings()
+    window.dispatchEvent(new CustomEvent('mybook:theme-change', { detail: { themeMode: mode } }))
   }
 
   async onload() {
@@ -212,6 +233,15 @@ export default class MyBookPlugin extends Plugin {
           return true
         }
         return false
+      },
+    })
+
+    this.addCommand({
+      id: 'mybook-toggle-dark-mode',
+      name: t.toggleDarkModeCmd,
+      callback: () => {
+        const next: ThemeMode = this.isDarkModeActive() ? 'light' : 'dark'
+        void this.setThemeMode(next)
       },
     })
 
@@ -623,6 +653,7 @@ class MyBookView extends ItemView {
     const container = this.containerEl.children[1]
     container.empty()
     container.addClass('mybook-obsidian-host')
+    container.toggleClass('mybook-dark', this.plugin.isDarkModeActive())
     this.currentFilePath = null
     // Theo dõi rename/delete file đang mở để lưu/navigate đúng chỗ mới
     this.registerEvent(
@@ -667,6 +698,7 @@ class MyBookView extends ItemView {
     const container = this.containerEl.children[1]
     container.empty()
     container.addClass('mybook-obsidian-host')
+    container.toggleClass('mybook-dark', this.plugin.isDarkModeActive())
 
     // Tránh chớp chữ "đang tải vở...": chỉ hiện nếu file đọc/parse quá 80ms
     let hasFinished = false
@@ -740,6 +772,10 @@ class MyBookView extends ItemView {
         fileBasename: file.basename,
         defaultFontFamily: this.plugin.settings.defaultFontFamily,
         language: this.plugin.settings.language || 'en',
+        themeMode: this.plugin.settings.themeMode || 'auto',
+        onChangeThemeMode: (mode: ThemeMode) => {
+          void this.plugin.setThemeMode(mode)
+        },
         onSave: async (meta, pages) => {
           // Đọc path hiện tại lúc lưu (file có thể đã được đổi tên/di chuyển)
           const live = this.currentFilePath
@@ -824,6 +860,23 @@ class MyBookSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings()
             window.dispatchEvent(new CustomEvent('mybook:language-change', { detail: { language: val } }))
             this.display() // Tự động render lại toàn bộ tab theo ngôn ngữ mới
+          })
+      )
+
+    // --- Section 1b: Giao diện (Theme) ---
+    containerEl.createEl('h3', { text: t.themeSection })
+
+    new Setting(containerEl)
+      .setName(t.themeModeTitle)
+      .setDesc(t.themeModeDesc)
+      .addDropdown((drop) =>
+        drop
+          .addOption('auto', t.themeAuto)
+          .addOption('light', t.themeLight)
+          .addOption('dark', t.themeDark)
+          .setValue(this.plugin.settings.themeMode || 'auto')
+          .onChange(async (val) => {
+            await this.plugin.setThemeMode(val as ThemeMode)
           })
       )
 

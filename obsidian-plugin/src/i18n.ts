@@ -1,4 +1,5 @@
 export type Language = 'en' | 'vi'
+export type ThemeMode = 'auto' | 'light' | 'dark'
 
 export const translations = {
   en: {
@@ -9,6 +10,14 @@ export const translations = {
     languageSection: 'Language',
     languageName: 'Display Language',
     languageDesc: 'Choose the display language for settings and interface (Default: English).',
+
+    // Section: Appearance & Theme
+    themeSection: 'Appearance & Theme',
+    themeModeTitle: 'Theme Mode',
+    themeModeDesc: 'Choose Light, Dark, or automatically follow Obsidian theme.',
+    themeAuto: 'Follow Obsidian (Auto)',
+    themeLight: 'Light Mode',
+    themeDark: 'Dark Mode',
 
     // Section: Attachments
     attachmentSection: 'Pasted Images & Attachments',
@@ -59,6 +68,8 @@ export const translations = {
     fitZoom: 'Fit to view',
     addPage: 'Add new page',
     exportPdf: 'Export notebook to PDF',
+    switchToLight: 'Switch to Light Mode',
+    switchToDark: 'Switch to Dark Mode',
     saved: 'All changes saved to file',
     saving: 'Unsaved changes (saving...)',
 
@@ -67,6 +78,7 @@ export const translations = {
     newNotebookCmd: 'Create new MyBook notebook',
     openActiveCmd: 'Open active file as MyBook notebook',
     exportPdfCmd: 'Export active notebook to PDF',
+    toggleDarkModeCmd: 'Toggle Dark / Light Mode',
     contextOpenMyBook: 'Open as MyBook notebook',
     contextOpenMarkdown: 'Open as raw Markdown',
   },
@@ -78,6 +90,14 @@ export const translations = {
     languageSection: 'Ngôn ngữ (Language)',
     languageName: 'Ngôn ngữ hiển thị',
     languageDesc: 'Chọn ngôn ngữ hiển thị cho phần cài đặt và giao diện (Mặc định: Tiếng Anh).',
+
+    // Section: Appearance & Theme
+    themeSection: 'Giao diện (Theme)',
+    themeModeTitle: 'Chế độ màu',
+    themeModeDesc: 'Chọn chế độ Sáng, Tối, hoặc tự động đồng bộ theo giao diện Obsidian.',
+    themeAuto: 'Theo Obsidian (Tự động)',
+    themeLight: 'Chế độ sáng (Light)',
+    themeDark: 'Chế độ tối (Dark)',
 
     // Section: Attachments
     attachmentSection: 'Ảnh dán & Đính kèm (Pasted Images)',
@@ -128,6 +148,8 @@ export const translations = {
     fitZoom: 'Fit vừa khung xem',
     addPage: 'Thêm trang mới',
     exportPdf: 'Xuất vở ra PDF',
+    switchToLight: 'Chuyển sang chế độ sáng',
+    switchToDark: 'Chuyển sang chế độ tối',
     saved: 'Đã lưu vào file',
     saving: 'Đang có thay đổi (chờ tự động lưu...)',
 
@@ -136,6 +158,7 @@ export const translations = {
     newNotebookCmd: 'Tạo vở MyBook mới',
     openActiveCmd: 'Mở file đang xem bằng MyBook',
     exportPdfCmd: 'Xuất vở đang mở ra PDF',
+    toggleDarkModeCmd: 'Chuyển đổi chế độ Tối / Sáng',
     contextOpenMyBook: 'Mở bằng vở MyBook',
     contextOpenMarkdown: 'Mở dạng Markdown thô',
   },

@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect, Suspense } from 'react'
+import React, { useRef, useState, useEffect, useId, Suspense } from 'react'
 import type { PageData, ToolType, DrawingElement, TextBoxData, PageImageData } from '@/shared/types/notebook'
 import { NotebookTextBox } from './NotebookTextBox'
 import { PageCanvas } from './PageCanvas'
@@ -9,6 +9,7 @@ import {
   extractImagesFromDrop,
   fileToPageImage,
 } from '@/shared/lib/imagePaste'
+import { registerPastePage, markPastePageInteracted } from '@/shared/lib/pasteCoordinator'
 import { ImagePlus } from 'lucide-react'
 
 // Code-split dynamic import of Excalidraw canvas
@@ -37,6 +38,7 @@ interface NotebookPageProps {
   onAddDrawingElement: (pageId: string, elem: DrawingElement) => void
   onUpdateDrawingElement: (pageId: string, id: string, updates: Partial<DrawingElement>) => void
   onRemoveDrawingElement: (pageId: string, id: string) => void
+  onRemoveDrawingElements?: (pageId: string, ids: string[]) => void
   onReorderDrawing?: (pageId: string, elemId: string, direction: 'front' | 'back') => void
   selectedImageIds?: string[]
   onSelectImages?: (ids: string[]) => void
@@ -51,9 +53,42 @@ interface NotebookPageProps {
   onNavigateLink?: (target: string) => void
   /** Zoom của view chứa trang — canvas tăng backing store để zoom to vẫn nét */
   canvasPixelScale?: number
+  darkMode?: boolean
 }
 
-export function NotebookPage({
+function sameIdList(a?: string[], b?: string[]): boolean {
+  if (a === b) return true
+  const lenA = a ? a.length : 0
+  const lenB = b ? b.length : 0
+  if (lenA !== lenB) return false
+  for (let i = 0; i < lenA; i++) {
+    if (a![i] !== b![i]) return false
+  }
+  return true
+}
+
+function areNotebookPagePropsEqual(prev: NotebookPageProps, next: NotebookPageProps): boolean {
+  return (
+    prev.page === next.page &&
+    prev.activeTool === next.activeTool &&
+    prev.strokeColor === next.strokeColor &&
+    prev.strokeWidth === next.strokeWidth &&
+    prev.linePitch === next.linePitch &&
+    prev.fontFamily === next.fontFamily &&
+    prev.drawingEngineMode === next.drawingEngineMode &&
+    prev.isSpineLeft === next.isSpineLeft &&
+    prev.isSpineRight === next.isSpineRight &&
+    prev.isToolLocked === next.isToolLocked &&
+    prev.handDrawnStyle === next.handDrawnStyle &&
+    prev.canvasPixelScale === next.canvasPixelScale &&
+    prev.darkMode === next.darkMode &&
+    sameIdList(prev.selectedTextBoxIds, next.selectedTextBoxIds) &&
+    sameIdList(prev.selectedElementIds, next.selectedElementIds) &&
+    sameIdList(prev.selectedImageIds, next.selectedImageIds)
+  )
+}
+
+export const NotebookPage = React.memo(function NotebookPage({
   page,
   activeTool,
   strokeColor,
@@ -76,6 +111,7 @@ export function NotebookPage({
   onAddDrawingElement,
   onUpdateDrawingElement,
   onRemoveDrawingElement,
+  onRemoveDrawingElements,
   onReorderDrawing,
   selectedImageIds = [],
   onSelectImages,
@@ -89,15 +125,15 @@ export function NotebookPage({
   onAutoSwitchToSelect,
   onNavigateLink,
   canvasPixelScale = 1,
+  darkMode = false,
 }: NotebookPageProps) {
   const pageContainerRef = useRef<HTMLDivElement | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
   const pasteCascadeRef = useRef(0)
-  // Vị trí con trỏ chuột cuối cùng trên trang (để paste/drop ảnh đúng chỗ)
+  const instanceId = useId()
+  const pasteKey = `${page.id}_${instanceId}`
+  // Vị trí con trỏ cuối cùng trên trang (dùng cho drag-drop ảnh)
   const mousePosRef = useRef<{ x: number; y: number } | null>(null)
-  // Chuột có đang nằm trên trang + chống paste 2 lần (onPaste React + window listener)
-  const mouseInsideRef = useRef(false)
-  const handledPasteAtRef = useRef(0)
   const [isDragOverImage, setIsDragOverImage] = useState(false)
   const [isPastingImage, setIsPastingImage] = useState(false)
 
@@ -195,30 +231,30 @@ export function NotebookPage({
     }
   }
 
-  // Ctrl+V ảnh hoặc dán văn bản trực tiếp vào trang
-  const handlePagePaste = (e: React.ClipboardEvent) => {
-    const targetTag = (e.target as HTMLElement)?.tagName
-    if (targetTag === 'TEXTAREA' || targetTag === 'INPUT') return
-
-    const imageFiles = extractImagesFromClipboard(e)
+  // Đăng ký trang với bộ điều phối paste tập trung (chỉ 1 listener duy nhất toàn app,
+  // chọn đúng trang đang hiển thị dưới trỏ chuột hoặc chiếm diện tích lớn nhất trong viewport)
+  const pasteHandlerRef = useRef<(e: ClipboardEvent, anchor: { x: number; y: number } | null) => boolean>(() => false)
+  pasteHandlerRef.current = (e: ClipboardEvent, anchor: { x: number; y: number } | null): boolean => {
+    let imageFiles: File[] = []
+    try {
+      imageFiles = extractImagesFromClipboard(e)
+    } catch {
+      imageFiles = []
+    }
     if (imageFiles.length > 0) {
       e.preventDefault()
-      e.stopPropagation()
-      handledPasteAtRef.current = Date.now()
-      insertImageFiles(imageFiles, mousePosRef.current)
-      return
+      insertImageFiles(imageFiles, anchor)
+      return true
     }
 
     const text = e.clipboardData?.getData('text')
     if (text && text.trim()) {
       e.preventDefault()
-      e.stopPropagation()
-      handledPasteAtRef.current = Date.now()
       const isLong = text.length > 40 || text.includes('\n')
       const targetW = isLong ? FULL_TEXTBOX_WIDTH : DEFAULT_TEXTBOX_WIDTH
-      const anchor = mousePosRef.current || { x: 80, y: 120 }
-      const newX = Math.max(16, Math.min(PAGE_WIDTH - 120, Math.round(anchor.x)))
-      const newY = Math.max(16, Math.min(PAGE_HEIGHT - 60, Math.round(anchor.y)))
+      const pos = anchor || { x: 80, y: 120 }
+      const newX = Math.max(16, Math.min(PAGE_WIDTH - 120, Math.round(pos.x)))
+      const newY = Math.max(16, Math.min(PAGE_HEIGHT - 60, Math.round(pos.y)))
       const newBox: TextBoxData = {
         id: `tb_${page.id}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         x: newX,
@@ -230,62 +266,18 @@ export function NotebookPage({
       onAddTextBox(page.id, newBox)
       onSelectTextBox(newBox.id)
       clearCanvasSelection()
+      return true
     }
+    return false
   }
 
-  // Bắt paste cấp window: khi focus đang ở ngoài trang (toolbar, header...)
-  // thì onPaste của sheet không nổ — listener này cứu. Chỉ nhận khi chuột
-  // đang nằm trên trang này hoặc focus nằm trong trang này.
-  // Dùng ref để luôn gọi insertImageFiles mới nhất (tránh stale closure).
-  const insertRef = useRef(insertImageFiles)
-  insertRef.current = insertImageFiles
   useEffect(() => {
-    const handleWindowPaste = (e: ClipboardEvent) => {
-      if (Date.now() - handledPasteAtRef.current < 400) return
-      const el = pageContainerRef.current
-      if (!el) return
-      const activeTag = document.activeElement?.tagName
-      if (activeTag === 'TEXTAREA' || activeTag === 'INPUT') return
-      const focusInside = !!document.activeElement && el.contains(document.activeElement)
-      if (!focusInside && !mouseInsideRef.current) return
-      let imageFiles: File[] = []
-      try {
-        imageFiles = extractImagesFromClipboard(e)
-      } catch {
-        return
-      }
-      if (imageFiles.length > 0) {
-        e.preventDefault()
-        handledPasteAtRef.current = Date.now()
-        insertRef.current(imageFiles, mousePosRef.current)
-        return
-      }
-
-      const text = e.clipboardData?.getData('text')
-      if (text && text.trim()) {
-        e.preventDefault()
-        handledPasteAtRef.current = Date.now()
-        const isLong = text.length > 40 || text.includes('\n')
-        const targetW = isLong ? FULL_TEXTBOX_WIDTH : DEFAULT_TEXTBOX_WIDTH
-        const anchor = mousePosRef.current || { x: 80, y: 120 }
-        const newX = Math.max(16, Math.min(PAGE_WIDTH - 120, Math.round(anchor.x)))
-        const newY = Math.max(16, Math.min(PAGE_HEIGHT - 60, Math.round(anchor.y)))
-        const newBox: TextBoxData = {
-          id: `tb_${page.id}_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          x: newX,
-          y: newY,
-          width: Math.min(targetW, PAGE_WIDTH - newX - 20),
-          content: text,
-          isEditing: false,
-        }
-        onAddTextBox(page.id, newBox)
-        onSelectTextBox(newBox.id)
-        clearCanvasSelection()
-      }
-    }
-    window.addEventListener('paste', handleWindowPaste)
-    return () => window.removeEventListener('paste', handleWindowPaste)
-  }, [page.id])
+    return registerPastePage({
+      id: pasteKey,
+      getElement: () => pageContainerRef.current,
+      handlePaste: (e, anchor) => pasteHandlerRef.current(e, anchor),
+    })
+  }, [pasteKey])
 
   const handlePageDragOver = (e: React.DragEvent) => {
     if (e.dataTransfer.types.includes('Files')) {
@@ -371,13 +363,19 @@ export function NotebookPage({
         height: `${PAGE_HEIGHT}px`,
       }}
       onClick={handlePageClick}
-      onPaste={handlePagePaste}
-      onMouseMove={(e) => trackMousePos(e.clientX, e.clientY)}
-      onMouseEnter={() => {
-        mouseInsideRef.current = true
+      onPointerDownCapture={() => {
+        markPastePageInteracted(pasteKey)
+        const active = document.activeElement
+        if (
+          active instanceof HTMLElement &&
+          active.tagName === 'BUTTON' &&
+          !pageContainerRef.current?.contains(active)
+        ) {
+          active.blur()
+        }
       }}
-      onMouseLeave={() => {
-        mouseInsideRef.current = false
+      onPointerMove={(e) => {
+        if (!isDrawingTool) trackMousePos(e.clientX, e.clientY)
       }}
       onDragOver={handlePageDragOver}
       onDragLeave={handlePageDragLeave}
@@ -427,6 +425,7 @@ export function NotebookPage({
             onEscapeExit={handleEscapeExit}
             onGroupDragStart={handleTextGroupDragStart}
             onGroupMove={handleTextGroupMove}
+            darkMode={darkMode}
           />
         ))}
       </div>
@@ -458,6 +457,7 @@ export function NotebookPage({
           isToolLocked={isToolLocked}
           handDrawnStyle={handDrawnStyle}
           canvasPixelScale={canvasPixelScale}
+          darkMode={darkMode}
           onSelectTextBox={onSelectTextBox}
           onSelectTextBoxes={(ids) => {
             justFinishedEditRef.current = false
@@ -473,6 +473,9 @@ export function NotebookPage({
           onAddElement={(elem) => onAddDrawingElement(page.id, elem)}
           onUpdateElement={(id, updates) => onUpdateDrawingElement(page.id, id, updates)}
           onRemoveElement={(id) => onRemoveDrawingElement(page.id, id)}
+          onRemoveElements={
+            onRemoveDrawingElements ? (ids) => onRemoveDrawingElements(page.id, ids) : undefined
+          }
           onReorderElement={
             onReorderDrawing ? (id, dir) => onReorderDrawing(page.id, id, dir) : undefined
           }
@@ -510,6 +513,7 @@ export function NotebookPage({
           title="Thêm ảnh vào trang (hoặc Ctrl+V để paste, kéo-thả file ảnh)"
           onClick={(e) => {
             e.stopPropagation()
+            e.currentTarget.blur()
             imageInputRef.current?.click()
           }}
         >
@@ -535,4 +539,4 @@ export function NotebookPage({
       </div>
     </div>
   )
-}
+}, areNotebookPagePropsEqual)

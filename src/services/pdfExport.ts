@@ -23,7 +23,8 @@ export async function renderNotebookPdf(
   cleanupRenderedElement: (element: HTMLElement) => void,
   resolution: ExportResolution = 'medium',
   onProgress?: (progress: PdfExportProgress) => void,
-  filename?: string
+  filename?: string,
+  backgroundColor = '#ffffff'
 ): Promise<PdfExportResult> {
   // Dynamically import jsPDF and html-to-image so they are code-split and not in main bundle
   const { jsPDF } = await import('jspdf')
@@ -65,7 +66,7 @@ export async function renderNotebookPdf(
     const dataUrl = await toJpeg(el, {
       pixelRatio,
       quality: resolution === 'low' ? 0.75 : 0.88,
-      backgroundColor: '#ffffff',
+      backgroundColor,
     })
 
     // Clean up DOM element immediately to free DOM memory
@@ -105,7 +106,8 @@ export async function exportNotebookPagesToPdf(
   cleanupRenderedElement: (element: HTMLElement) => void,
   resolution: ExportResolution = 'medium',
   onProgress?: (progress: PdfExportProgress) => void,
-  filename?: string
+  filename?: string,
+  backgroundColor = '#ffffff'
 ): Promise<void> {
   const { data, filename: name } = await renderNotebookPdf(
     pages,
@@ -113,7 +115,8 @@ export async function exportNotebookPagesToPdf(
     cleanupRenderedElement,
     resolution,
     onProgress,
-    filename
+    filename,
+    backgroundColor
   )
   const blob = new Blob([data], { type: 'application/pdf' })
   const url = URL.createObjectURL(blob)

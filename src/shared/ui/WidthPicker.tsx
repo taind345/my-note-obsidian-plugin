@@ -1,4 +1,4 @@
-import { STROKE_WIDTHS, type WidthDef } from '@/shared/lib/tools-config'
+import { STROKE_WIDTHS, resolveInkColor, type WidthDef } from '@/shared/lib/tools-config'
 
 interface WidthPickerProps {
   value: number
@@ -9,10 +9,11 @@ interface WidthPickerProps {
   widths?: WidthDef[]
   /** Màu nét đang chọn để hiển thị chấm cùng màu với bút */
   strokeColor?: string
+  darkMode?: boolean
 }
 
 /** Chọn độ dày nét 5–6 nấc — dùng chung app + plugin. */
-export function WidthPicker({ value, onChange, compact = false, widths = STROKE_WIDTHS, strokeColor }: WidthPickerProps) {
+export function WidthPicker({ value, onChange, compact = false, widths = STROKE_WIDTHS, strokeColor, darkMode = false }: WidthPickerProps) {
   return (
     <div className="stroke-level-selector" title="Stroke Width">
       {widths.map((sw) => {
@@ -35,7 +36,7 @@ export function WidthPicker({ value, onChange, compact = false, widths = STROKE_
               style={{
                 width: `${dotSize}px`,
                 height: `${dotSize}px`,
-                backgroundColor: strokeColor || undefined,
+                backgroundColor: strokeColor ? resolveInkColor(strokeColor, darkMode) : undefined,
               }}
             />
             {!compact && <span className="level-num">{sw.label}</span>}

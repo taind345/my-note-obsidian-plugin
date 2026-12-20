@@ -5,9 +5,9 @@ export const MAX_HISTORY = 50
 
 function clonePageSnapshot(page: PageData): Omit<HistoryEntry, 'pageId'> {
   return {
-    textBoxes: JSON.parse(JSON.stringify(page.textBoxes)),
-    drawings: JSON.parse(JSON.stringify(page.drawings)),
-    images: JSON.parse(JSON.stringify(page.images ?? [])),
+    textBoxes: [...page.textBoxes],
+    drawings: [...page.drawings],
+    images: page.images ? [...page.images] : [],
   }
 }
 

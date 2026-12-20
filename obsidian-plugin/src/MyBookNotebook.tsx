@@ -13,7 +13,7 @@ import { NotebookPage } from '@/features/notebook/components/NotebookPage'
 import { ExportPdfModal } from '@/shared/ui/ExportPdfModal'
 import { debounce } from '@/shared/lib/debounce'
 import { MiniToolbar } from './MiniToolbar'
-import type { Language } from './i18n'
+import type { Language, ThemeMode } from './i18n'
 
 /** Đo rộng khung cuộn chứa nó (mount cùng scroll, luôn tươi) */
 function ScrollWidthReporter({ onWidth }: { onWidth: (w: number) => void }) {
@@ -44,6 +44,8 @@ interface MyBookNotebookProps {
   fileBasename: string
   defaultFontFamily?: string
   language?: Language
+  themeMode?: ThemeMode
+  onChangeThemeMode?: (mode: ThemeMode) => void
   onSave: (meta: NotebookMetadata, pages: PageData[]) => Promise<void>
   onSavePdf: (data: ArrayBuffer, filename: string) => Promise<void>
   onNavigateLink: (target: string) => void
@@ -51,6 +53,20 @@ interface MyBookNotebookProps {
 
 function clone<T>(v: T): T {
   return JSON.parse(JSON.stringify(v))
+}
+
+/**
+ * Snapshot nhanh theo structural sharing: mọi mutation đều bất biến (map/filter/spread),
+ * nên chỉ cần copy mảng tham chiếu thay vì JSON.parse(JSON.stringify(toàn bộ vở))
+ * mỗi lần nhấc bút — triệt tiêu giật khựng khi viết nhanh bằng XP-Pen.
+ */
+function snapshotPages(pages: PageData[]): PageData[] {
+  return pages.map((p) => ({
+    ...p,
+    textBoxes: [...p.textBoxes],
+    drawings: [...p.drawings],
+    images: p.images ? [...p.images] : [],
+  }))
 }
 
 /**
@@ -85,7 +101,7 @@ export class MyBookErrorBoundary extends React.Component<
     return this.props.children
   }
 }
-export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasename, defaultFontFamily, language, onSave, onSavePdf, onNavigateLink }: MyBookNotebookProps) {
+export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasename, defaultFontFamily, language, themeMode, onChangeThemeMode, onSave, onSavePdf, onNavigateLink }: MyBookNotebookProps) {
   const [meta, setMeta] = useState<NotebookMetadata>(initialMeta)
   const [pages, setPages] = useState<PageData[]>(initialPages)
   const [currentLang, setCurrentLang] = useState<Language>(() => {
@@ -95,6 +111,37 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
     } catch {}
     return language || 'en'
   })
+
+  const [currentThemeMode, setCurrentThemeMode] = useState<ThemeMode>(themeMode || 'auto')
+  const [obsidianDark, setObsidianDark] = useState<boolean>(() =>
+    typeof document !== 'undefined' && document.body.classList.contains('theme-dark')
+  )
+
+  useEffect(() => {
+    if (themeMode) setCurrentThemeMode(themeMode)
+  }, [themeMode])
+
+  useEffect(() => {
+    const onThemeChange = (e: Event) => {
+      const custom = e as CustomEvent<{ themeMode?: ThemeMode }>
+      if (custom.detail?.themeMode) {
+        setCurrentThemeMode(custom.detail.themeMode)
+      }
+    }
+    window.addEventListener('mybook:theme-change', onThemeChange)
+    return () => window.removeEventListener('mybook:theme-change', onThemeChange)
+  }, [])
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return
+    const syncBody = () => setObsidianDark(document.body.classList.contains('theme-dark'))
+    syncBody()
+    const obs = new MutationObserver(syncBody)
+    obs.observe(document.body, { attributes: true, attributeFilter: ['class'] })
+    return () => obs.disconnect()
+  }, [])
+
+  const isDark = currentThemeMode === 'dark' ? true : currentThemeMode === 'light' ? false : obsidianDark
 
   useEffect(() => {
     if (language) setCurrentLang(language)
@@ -174,6 +221,16 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
   // để style áp đúng thay vì rớt ra document.body
   const hostRef = useRef<HTMLDivElement | null>(null)
 
+  useEffect(() => {
+    hostRef.current?.parentElement?.classList.toggle('mybook-dark', isDark)
+  }, [isDark])
+
+  const handleToggleDarkMode = () => {
+    const next: ThemeMode = isDark ? 'light' : 'dark'
+    setCurrentThemeMode(next)
+    onChangeThemeMode?.(next)
+  }
+
   // Lệnh palette "Xuất PDF" từ main.ts → mở modal của đúng vở này
   useEffect(() => {
     const onRequest = (e: Event) => {
@@ -207,8 +264,8 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
 
   const linePitch = meta.settings.linePitch || 32
 
-  const pushHistory = useCallback((snapshotPages: PageData[], snapshotIds: string[]) => {
-    undoStack.current.push({ pages: clone(snapshotPages), pageIds: [...snapshotIds] })
+  const pushHistory = useCallback((pagesSnap: PageData[], snapshotIds: string[]) => {
+    undoStack.current.push({ pages: snapshotPages(pagesSnap), pageIds: [...snapshotIds] })
     if (undoStack.current.length > MAX_HISTORY) undoStack.current.shift()
     redoStack.current = []
     forceHist((x) => x + 1)
@@ -250,7 +307,7 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
         const target = curr.find((p) => p.id === pageId)
         if (!target) return curr
         if (recordHistory) {
-          undoStack.current.push({ pages: clone(curr), pageIds: metaRef.current.pageIds })
+          undoStack.current.push({ pages: snapshotPages(curr), pageIds: metaRef.current.pageIds })
           if (undoStack.current.length > MAX_HISTORY) undoStack.current.shift()
           redoStack.current = []
           forceHist((x) => x + 1)
@@ -266,7 +323,7 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
     const prev = undoStack.current.pop()
     if (!prev) return
     setPages((curr) => {
-      redoStack.current.push({ pages: clone(curr), pageIds: metaRef.current.pageIds })
+      redoStack.current.push({ pages: snapshotPages(curr), pageIds: metaRef.current.pageIds })
       return prev.pages
     })
     setMeta((m) => ({ ...m, pageIds: prev.pageIds, updatedAt: Date.now() }))
@@ -278,7 +335,7 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
     const next = redoStack.current.pop()
     if (!next) return
     setPages((curr) => {
-      undoStack.current.push({ pages: clone(curr), pageIds: metaRef.current.pageIds })
+      undoStack.current.push({ pages: snapshotPages(curr), pageIds: metaRef.current.pageIds })
       return next.pages
     })
     setMeta((m) => ({ ...m, pageIds: next.pageIds, updatedAt: Date.now() }))
@@ -614,6 +671,12 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
     mutatePage(pageId, (p) => ({ ...p, drawings: p.drawings.filter((d) => d.id !== elemId) }))
     setSelDraw((c) => c.filter((id) => id !== elemId))
   }
+  const removeDrawings = (pageId: string, elemIds: string[]) => {
+    if (elemIds.length === 0) return
+    const idSet = new Set(elemIds)
+    mutatePage(pageId, (p) => ({ ...p, drawings: p.drawings.filter((d) => !idSet.has(d.id)) }))
+    setSelDraw((c) => c.filter((id) => !idSet.has(id)))
+  }
   const reorderDrawing = (pageId: string, elemId: string, dir: 'front' | 'back') => {
     const page = pages.find((p) => p.id === pageId)
     if (!page) return
@@ -775,7 +838,7 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
   return (
     <div
       ref={hostRef}
-      className="mybook-obsidian-host mybook-notebook-view"
+      className={`mybook-obsidian-host mybook-notebook-view ${isDark ? 'mybook-dark' : ''}`}
     >
       {/* Toolbar đứng NGOÀI khung cuộn + sticky top:0 (xem obsidian-overrides.css):
           - khung trong cuộn được → toolbar nằm yên trên cùng (flex column)
@@ -807,6 +870,8 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
         onFitZoom={fitZoom}
         onAddPage={addPage}
         onExportPdf={() => setShowExport(true)}
+        isDark={isDark}
+        onToggleDarkMode={handleToggleDarkMode}
       />
       <div ref={scrollElRef} className="mybook-pages-scroll">
         <ScrollWidthReporter onWidth={reportScrollW} />
@@ -835,6 +900,7 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
                 isToolLocked={isToolLocked}
                 handDrawnStyle={true}
                 canvasPixelScale={zoom}
+                darkMode={isDark}
                 onSelectTextBox={selectTextBox}
                 onSelectTextBoxes={(ids) => {
                   setSelText(ids)
@@ -858,6 +924,7 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
                 onAddDrawingElement={addDrawing}
                 onUpdateDrawingElement={updateDrawing}
                 onRemoveDrawingElement={removeDrawing}
+                onRemoveDrawingElements={removeDrawings}
                 onReorderDrawing={reorderDrawing}
                 selectedImageIds={selImg}
                 onSelectImages={selectImages}
@@ -883,6 +950,8 @@ export function MyBookNotebook({ initialMeta, initialPages, filePath, fileBasena
           filename={`${fileBasename}.pdf`}
           portalTarget={hostRef.current ?? undefined}
           mountRoot={hostRef.current ?? undefined}
+          defaultDarkMode={isDark}
+          fontFamily={fontFamily}
           onSavePdf={onSavePdf}
           onClose={() => setShowExport(false)}
         />

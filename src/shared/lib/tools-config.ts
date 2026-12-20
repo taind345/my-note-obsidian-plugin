@@ -55,3 +55,40 @@ export const STROKE_WIDTHS: WidthDef[] = [
 
 /** Bản gọn cho plugin (chỉ value, không label) — map từ cùng 1 nguồn màu. */
 export const STROKE_COLOR_VALUES = STROKE_COLORS.map((c) => c.value)
+
+const DARK_INK_MAP: Record<string, string> = {
+  '#1e293b': '#ffffff',
+  '#0f172a': '#ffffff',
+  '#000000': '#ffffff',
+  '#000': '#ffffff',
+  '#334155': '#f1f5f9',
+  '#2563eb': '#60a5fa',
+  '#1d4ed8': '#60a5fa',
+  '#dc2626': '#ff6b6b',
+  '#16a34a': '#4ade80',
+  '#7c3aed': '#a78bfa',
+  '#eab308': '#fde047',
+}
+
+/**
+ * Chuyển đổi màu mực sang phiên bản dễ đọc trên nền giấy tối khi Dark Mode bật,
+ * giữ nguyên giá trị màu gốc khi lưu vào file để không làm hỏng chế độ sáng / xuất PDF.
+ */
+export function resolveInkColor(color: string, darkMode = false): string {
+  if (!darkMode || !color) return color
+  const key = color.trim().toLowerCase()
+  if (DARK_INK_MAP[key]) return DARK_INK_MAP[key]
+
+  const hexMatch = /^#([0-9a-f]{6})$/i.exec(key)
+  if (hexMatch) {
+    const num = parseInt(hexMatch[1], 16)
+    const r = (num >> 16) & 255
+    const g = (num >> 8) & 255
+    const b = num & 255
+    const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+    if (luminance < 0.25) {
+      return `rgb(${255 - r}, ${255 - g}, ${255 - b})`
+    }
+  }
+  return color
+}

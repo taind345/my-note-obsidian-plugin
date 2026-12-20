@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ExportResolution, PageData } from '@/shared/types/notebook'
-import { Download, FileText, Loader2, X } from 'lucide-react'
+import { Download, FileText, Loader2, Moon, Sun, X } from 'lucide-react'
 import {
   exportNotebookPagesToPdf,
   renderNotebookPdf,
@@ -26,6 +26,10 @@ interface ExportPdfModalProps {
    * Không → render + tải về (web giữ nguyên UX cũ).
    */
   onSavePdf?: (data: ArrayBuffer, filename: string) => Promise<void>
+  /** Mặc định chọn xuất nền tối theo theme hiện tại của vở */
+  defaultDarkMode?: boolean
+  /** Font hiện tại của vở */
+  fontFamily?: string
 }
 
 export function ExportPdfModal({
@@ -38,10 +42,13 @@ export function ExportPdfModal({
   mountRoot,
   filename,
   onSavePdf,
+  defaultDarkMode = false,
+  fontFamily,
 }: ExportPdfModalProps) {
   const activePage = currentPage || pages[0]
   const [resolution, setResolution] = useState<ExportResolution>('medium')
   const [rangeMode, setRangeMode] = useState<'all' | 'current'>('all')
+  const [exportTheme, setExportTheme] = useState<'light' | 'dark'>(defaultDarkMode ? 'dark' : 'light')
   const [isExporting, setIsExporting] = useState(false)
   const [progress, setProgress] = useState<PdfExportProgress | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -53,6 +60,14 @@ export function ExportPdfModal({
     setErrorMessage(null)
 
     const targetPages = rangeMode === 'all' ? pages : [activePage]
+    const isDarkExport = exportTheme === 'dark'
+    const exportBg = isDarkExport ? '#1e2128' : '#ffffff'
+    const exportFilename = isDarkExport
+      ? filename
+        ? `${filename.replace(/\.pdf$/i, '')}-dark.pdf`
+        : `notebook-dark-${Date.now()}.pdf`
+      : filename
+
     // Luôn render offscreen (không chụp node đang mount): canvas tĩnh defer
     // paint khi ngoài viewport nên node live có thể còn trắng → export thiếu nét.
     // Offscreen qua cùng routine + seed nên pixels giống hệt màn hình.
@@ -65,6 +80,8 @@ export function ExportPdfModal({
       renderOffscreenPageSheet(page, {
         pixelRatio: pixelRatioMap[resolution] || 1.5,
         mountRoot,
+        darkMode: isDarkExport,
+        fontFamily,
       })
 
     try {
@@ -75,7 +92,8 @@ export function ExportPdfModal({
           cleanupOffscreenPageSheet,
           resolution,
           (p) => setProgress(p),
-          filename
+          exportFilename,
+          exportBg
         )
         await onSavePdf(data, name)
       } else {
@@ -85,7 +103,8 @@ export function ExportPdfModal({
           cleanupOffscreenPageSheet,
           resolution,
           (p) => setProgress(p),
-          filename
+          exportFilename,
+          exportBg
         )
       }
 
@@ -132,6 +151,36 @@ export function ExportPdfModal({
           ) : (
             <>
               {errorMessage && <div className="export-error-banner">{errorMessage}</div>}
+
+              {/* PDF Theme options */}
+              <div className="export-section">
+                <label className="section-label">PDF Theme</label>
+                <div className="export-theme-options">
+                  <button
+                    type="button"
+                    className={`res-btn ${exportTheme === 'light' ? 'selected' : ''}`}
+                    onClick={() => setExportTheme('light')}
+                  >
+                    <div className="res-btn-head">
+                      <Sun size={14} />
+                      <strong>Light Mode</strong>
+                    </div>
+                    <span>White paper, print-friendly</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`res-btn ${exportTheme === 'dark' ? 'selected' : ''}`}
+                    onClick={() => setExportTheme('dark')}
+                  >
+                    <div className="res-btn-head">
+                      <Moon size={14} />
+                      <strong>Dark Mode</strong>
+                    </div>
+                    <span>Dark paper &amp; luminous ink</span>
+                  </button>
+                </div>
+              </div>
 
               {/* Resolution options */}
               <div className="export-section">

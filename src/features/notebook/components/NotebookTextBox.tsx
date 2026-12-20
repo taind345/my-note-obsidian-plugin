@@ -28,6 +28,7 @@ interface NotebookTextBoxProps {
   onGroupDragStart?: (draggedId: string) => void
   /** Kéo nhóm: di chuyển các box cùng nhóm theo delta (tuyệt đối từ điểm bắt đầu) */
   onGroupMove?: (dx: number, dy: number) => void
+  darkMode?: boolean
 }
 
 function NotebookTextBoxInner({
@@ -46,6 +47,7 @@ function NotebookTextBoxInner({
   onEscapeExit,
   onGroupDragStart,
   onGroupMove,
+  darkMode = false,
 }: NotebookTextBoxProps) {
   const { id, x, y, width, content, isLocked, showFrame } = data
   const [isEditing, setIsEditing] = useState(data.isEditing || false)
@@ -596,7 +598,7 @@ function NotebookTextBoxInner({
       {contextMenuPos &&
         createPortal(
           <div
-            className="object-context-menu"
+            className={`object-context-menu ${darkMode ? 'mybook-dark' : ''}`}
             style={{
               position: 'fixed',
               left: `${contextMenuPos.x}px`,
@@ -676,5 +678,6 @@ export const NotebookTextBox = React.memo(
     prev.linePitch === next.linePitch &&
     prev.topMargin === next.topMargin &&
     prev.fontFamily === next.fontFamily &&
-    prev.singleClickEdits === next.singleClickEdits
+    prev.singleClickEdits === next.singleClickEdits &&
+    prev.darkMode === next.darkMode
 )

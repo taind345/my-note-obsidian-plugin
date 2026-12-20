@@ -1,8 +1,9 @@
 import rough from 'roughjs'
 import type { PageData } from '@/shared/types/notebook'
 import { renderMarkdown, resolveAssetUrl } from '@/shared/lib/markdown'
-import { drawSmoothStroke, drawArrow } from '@/shared/lib/smoothing'
+import { drawSmoothStroke, drawVariableWidthStroke, drawArrow } from '@/shared/lib/smoothing'
 import { getElementSeed } from '@/features/notebook/lib/elementSeed'
+import { resolveInkColor } from '@/shared/lib/tools-config'
 
 export interface OffscreenRenderOptions {
   /** = pixelRatio export (1/1.5/2): canvas vẽ backing theo để nét xuất ra sắc */
@@ -12,6 +13,10 @@ export interface OffscreenRenderOptions {
    * Plugin Obsidian CSS scope dưới host → truyền element host để style áp đúng.
    */
   mountRoot?: HTMLElement | null
+  /** Xuất PDF nền tối (Dark Mode) */
+  darkMode?: boolean
+  /** Font đang dùng trong vở */
+  fontFamily?: string
 }
 
 /**
@@ -25,6 +30,8 @@ export async function renderOffscreenPageSheet(
   opts: OffscreenRenderOptions
 ): Promise<HTMLElement> {
   const { pixelRatio, mountRoot } = opts
+  const darkMode = Boolean(opts.darkMode)
+  const fontCls = opts.fontFamily ? ` font-${opts.fontFamily}` : ''
   const mount = mountRoot ?? document.body
   const offscreenContainer = document.createElement('div')
   offscreenContainer.id = `offscreen-export-${page.id}`
@@ -36,22 +43,26 @@ export async function renderOffscreenPageSheet(
 
   // Create a static visual representation of the page
   const sheet = document.createElement('div')
-  sheet.className = `notebook-sheet pattern-${page.pattern || 'ruled'}`
+  sheet.className = `notebook-sheet pattern-${page.pattern || 'ruled'}${fontCls} ${darkMode ? 'mybook-export-dark' : 'mybook-export-light'}`
   sheet.style.width = '800px'
   sheet.style.height = '1100px'
   sheet.style.position = 'relative'
-  sheet.style.backgroundColor = '#ffffff'
+  sheet.style.backgroundColor = darkMode ? '#1e2128' : '#ffffff'
+
+  const headerLine = document.createElement('div')
+  headerLine.className = 'notebook-header-line'
+  sheet.appendChild(headerLine)
 
   // Render text boxes
   for (const box of page.textBoxes) {
     const boxDiv = document.createElement('div')
-    boxDiv.className = 'notebook-textbox'
+    boxDiv.className = `notebook-textbox${box.showFrame ? ' is-framed' : ''}`
     boxDiv.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`
     boxDiv.style.width = `${box.width}px`
     boxDiv.style.position = 'absolute'
 
     const contentDiv = document.createElement('div')
-    contentDiv.className = 'textbox-rendered markdown-body'
+    contentDiv.className = 'textbox-rendered obsidian-markdown-body markdown-body'
     contentDiv.style.lineHeight = '32px'
     contentDiv.innerHTML = renderMarkdown(box.content)
     boxDiv.appendChild(contentDiv)
@@ -76,8 +87,9 @@ export async function renderOffscreenPageSheet(
       ctx.setTransform(S, 0, 0, S, 0, 0)
       const rc = rough.canvas(canvas)
       for (const elem of page.drawings) {
+        const inkColor = resolveInkColor(elem.color, darkMode)
         const roughOpts: any = {
-          stroke: elem.color,
+          stroke: inkColor,
           strokeWidth: elem.strokeWidth,
           roughness: elem.roughness ?? 1.0,
           bowing: 0.8,
@@ -88,7 +100,8 @@ export async function renderOffscreenPageSheet(
           roughOpts.fillStyle = 'solid'
         }
         ctx.save()
-        ctx.strokeStyle = elem.color
+        ctx.strokeStyle = inkColor
+        ctx.fillStyle = inkColor
         ctx.lineWidth = elem.strokeWidth
         ctx.lineCap = 'round'
         ctx.lineJoin = 'round'
@@ -98,7 +111,7 @@ export async function renderOffscreenPageSheet(
           drawSmoothStroke(ctx, elem.points)
         } else if (elem.type === 'pen') {
           ctx.globalAlpha = elem.opacity || 1.0
-          drawSmoothStroke(ctx, elem.points)
+          drawVariableWidthStroke(ctx, elem.points, elem.strokeWidth)
         } else if (elem.type === 'line' && elem.points.length >= 2) {
           const p0 = elem.points[0]
           const p1 = elem.points[elem.points.length - 1]

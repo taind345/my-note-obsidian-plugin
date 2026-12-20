@@ -1,11 +1,33 @@
-import React, { useRef, useEffect, useState, useCallback } from 'react'
+import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import rough from 'roughjs'
 import type { ToolType, DrawingElement, Point, TextBoxData, PageImageData } from '@/shared/types/notebook'
-import { drawSmoothStroke } from '@/shared/lib/smoothing'
+import {
+  drawSmoothStroke,
+  drawVariableWidthStroke,
+  drawIncrementalCapsuleStep,
+  drawIncrementalStraightStep,
+  pressureToRadius,
+} from '@/shared/lib/smoothing'
+
+interface InkTrailStyle {
+  color: string
+  diameter: number
+}
+
+interface DelegatedInkTrailPresenter {
+  updateInkTrailStartPoint(event: PointerEvent, style: InkTrailStyle): void
+}
+
+interface NavigatorInk {
+  requestPresenter(param?: { presentationArea?: Element }): Promise<DelegatedInkTrailPresenter>
+}
 import { PAGE_WIDTH, PAGE_HEIGHT, displayScale, DEFAULT_TEXTBOX_WIDTH } from '@/shared/lib/lineSnap'
+import { resolveInkColor } from '@/shared/lib/tools-config'
 import { canvasBackingScale } from '../lib/canvasResolution'
 import { getElementSeed } from '../lib/elementSeed'
+import { buildDotCursorCss } from '../lib/inkCursor'
+import { STROKE_SIMPLIFY_EPSILON } from '../lib/simplifyStroke'
 import { StrokeStream } from '../lib/strokeStream'
 import { normalizeRect, isClickRect, marqueeSelect, toggleInList, rectsIntersect } from '@/shared/lib/selection'
 import { Trash2, Copy, Lock, Unlock, ArrowUp, ArrowDown, Frame } from 'lucide-react'
@@ -28,6 +50,7 @@ interface PageCanvasProps {
   onAddElement: (elem: DrawingElement) => void
   onUpdateElement: (id: string, updates: Partial<DrawingElement>) => void
   onRemoveElement: (id: string) => void
+  onRemoveElements?: (ids: string[]) => void
   onReorderElement?: (id: string, direction: 'front' | 'back') => void
   onRemoveImage?: (id: string) => void
   onUpdateImage?: (id: string, updates: Partial<PageImageData>) => void
@@ -43,6 +66,7 @@ interface PageCanvasProps {
   onAutoSwitchToSelect?: () => void
   /** Zoom của view chứa trang — dùng để tăng backing store, zoom to vẫn nét */
   canvasPixelScale?: number
+  darkMode?: boolean
 }
 
 type ResizeHandleType =
@@ -61,6 +85,34 @@ type ResizeHandleType =
 const HANDLE_SIZE = 8
 
 /**
+ * Đường vẽ nhanh duy nhất cho pen / highlighter (dùng chung cho live preview,
+ * commit tăng dần, full redraw) — không khởi tạo roughjs, không cấp phát thừa.
+ */
+function drawFreehandStroke(
+  ctx: CanvasRenderingContext2D,
+  points: Point[],
+  type: 'pen' | 'highlighter',
+  color: string,
+  strokeWidth: number,
+  darkMode = false,
+  opacity?: number
+): void {
+  if (points.length === 0) return
+  ctx.save()
+  ctx.globalAlpha = opacity ?? (type === 'highlighter' ? 0.35 : 1.0)
+  ctx.strokeStyle = resolveInkColor(color, darkMode)
+  ctx.lineWidth = type === 'highlighter' ? strokeWidth * 3 : strokeWidth
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  if (type === 'pen') {
+    drawVariableWidthStroke(ctx, points, strokeWidth)
+  } else {
+    drawSmoothStroke(ctx, points)
+  }
+  ctx.restore()
+}
+
+/**
  * Vẽ 1 element lên context tĩnh — NGUỒN SỰ THẬT DUY NHẤT cho pixels (full redraw
  * lúc mount/undo + commit tăng dần lúc thả bút + export đều qua đây, seed + routine
  * giống hệt nên 3 nơi ra cùng 1 hình, kiểu ShapeCache của Excalidraw).
@@ -69,14 +121,21 @@ function drawStaticElement(
   ctx: CanvasRenderingContext2D,
   rc: any,
   elem: DrawingElement,
-  handDrawnStyle: boolean
+  handDrawnStyle: boolean,
+  darkMode = false
 ): void {
+  if (elem.type === 'highlighter' || elem.type === 'pen') {
+    drawFreehandStroke(ctx, elem.points, elem.type, elem.color, elem.strokeWidth, darkMode, elem.opacity)
+    return
+  }
+
   ctx.save()
 
+  const inkColor = resolveInkColor(elem.color, darkMode)
   const isDashed = elem.strokeStyle === 'dashed'
   const dashOpt = isDashed ? [8, 6] : undefined
   const roughOpts: any = {
-    stroke: elem.color,
+    stroke: inkColor,
     strokeWidth: elem.strokeWidth,
     roughness: handDrawnStyle ? (elem.roughness ?? 1.0) : 0,
     bowing: handDrawnStyle ? 0.8 : 0,
@@ -90,21 +149,7 @@ function drawStaticElement(
     roughOpts.fillStyle = 'solid'
   }
 
-  if (elem.type === 'highlighter') {
-    ctx.globalAlpha = elem.opacity || 0.35
-    ctx.strokeStyle = elem.color
-    ctx.lineWidth = elem.strokeWidth * 3
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    drawSmoothStroke(ctx, elem.points)
-  } else if (elem.type === 'pen') {
-    ctx.globalAlpha = elem.opacity || 1.0
-    ctx.strokeStyle = elem.color
-    ctx.lineWidth = elem.strokeWidth
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
-    drawSmoothStroke(ctx, elem.points)
-  } else if (elem.type === 'line' && elem.points.length >= 2) {
+  if (elem.type === 'line' && elem.points.length >= 2) {
     const p0 = elem.points[0]
     const p1 = elem.points[elem.points.length - 1]
     rc.line(p0.x, p0.y, p1.x, p1.y, roughOpts)
@@ -185,6 +230,7 @@ export function PageCanvas({
   onAddElement,
   onUpdateElement,
   onRemoveElement,
+  onRemoveElements,
   onReorderElement,
   onRemoveImage,
   onUpdateImage,
@@ -199,6 +245,7 @@ export function PageCanvas({
   onAddTextBox,
   onAutoSwitchToSelect,
   canvasPixelScale = 1,
+  darkMode = false,
 }: PageCanvasProps) {
   const staticCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const activeCanvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -219,12 +266,57 @@ export function PageCanvas({
   // Bao điểm của nét đang vẽ (data px): preview chỉ xóa/vẽ vùng này thay vì cả
   // canvas trang (800×1100 × backing tới 4x = 14M px/frame → rớt frame, giật)
   const strokeBoundsRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
+  // Bao dirty của frame preview trước (gồm cả điểm dự đoán tạm thời) để xóa sạch bóng
+  const previewDirtyBoundsRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null)
+  // Điểm dự đoán từ OS/Windows Ink (getPredictedEvents): CHỈ vẽ ở preview để
+  // mực bám sát ngòi bút kiểu OneNote, TUYỆT ĐỐI không đẩy vào StrokeStream/commit.
+  const predictedPointsRef = useRef<Point[]>([])
+  // Cache rect + scale khi pointerdown: tránh gọi getBoundingClientRect() mỗi
+  // pointermove (XP-Pen gửi 200–266Hz+ event/giây → bỏ layout thrashing).
+  const gestureMetricsRef = useRef<{ left: number; top: number; scale: number } | null>(null)
+  // Khi Chromium/Windows phát pointerrawupdate ở tốc độ 200–266Hz thô, bỏ qua
+  // đẩy trùng ở pointermove để không bao giờ bị đảo ngược thứ tự điểm.
+  const hasRawUpdateRef = useRef(false)
+  // Cờ tẩy phần cứng khi lật đuôi bút XP-Pen / nhấn nút tẩy (button 5 / buttons & 32)
+  const isHardwareEraserRef = useRef(false)
+  // Style hiện tại lưu trong ref để pointerrawupdate & rAF flush luôn đọc giá trị mới nhất
+  const drawStyleRef = useRef({ activeTool, strokeColor, strokeWidth, darkMode, handDrawnStyle })
+  drawStyleRef.current = { activeTool, strokeColor, strokeWidth, darkMode, handDrawnStyle }
+  // Trạng thái vẽ tăng dần O(1) cho pen đục (opacity = 1): nối thêm đúng 1 đoạn capsule
+  // ngay trong sự kiện pointerrawupdate/pointermove (0 clearRect, 0 chờ rAF)
+  const liveInkStateRef = useRef<{
+    prevX: number
+    prevY: number
+    prevR: number
+    ctrlX: number
+    ctrlY: number
+    ctrlR: number
+    lastDiameter: number
+    hasMoved: boolean
+  } | null>(null)
+  // W3C Ink API (navigator.ink): ủy thác vệt mực dẫn đầu xuống Windows DWM /
+  // DirectComposition Hardware DirectInk (~5–8ms) trên Electron/Chromium.
+  const inkPresenterRef = useRef<DelegatedInkTrailPresenter | null>(null)
+  // Trạng thái tẩy batch: loại bỏ gọi onRemoveElement + full redraw lặp trên từng pixel move
+  const erasedIdsRef = useRef<Set<string>>(new Set())
+  const eraserDirtyRef = useRef(false)
+  const eraserRafRef = useRef<number | null>(null)
+  const eraserRingPosRef = useRef<Point | null>(null)
+  const eraserPrevRingPosRef = useRef<Point | null>(null)
   // Pointer đang giữ gesture vẽ/tẩy (chống ngón thứ 2/lòng bàn tay chen vào
   // giữa nét: reset stream + nhét tọa độ lạ + commit teleport → gai nhọn).
   const activePointerIdRef = useRef<number | null>(null)
   // Nhảy xa hơn ngưỡng này trong 1 event là teleport, không phải tay người
   // (flick nhanh nhất cũng <150px/event) → bỏ qua, giữ điểm cũ
   const MAX_RELEASE_JUMP_PX = 150
+  // Giới hạn độ xa điểm dự đoán để tránh vọt lố/rung khi viết chậm hoặc đảo hướng
+  const MAX_PREDICT_LEAD_PX = 16
+
+  // Con trỏ dấu chấm phần cứng (0 frame lag trên Windows + bảng vẽ XP-Pen)
+  const writingCursor = useMemo(
+    () => buildDotCursorCss(activeTool, strokeColor, strokeWidth, darkMode),
+    [activeTool, strokeColor, strokeWidth, darkMode]
+  )
 
   // Selection & Manipulation state
   const [, setActiveHandle] = useState<ResizeHandleType | null>(null)
@@ -253,6 +345,236 @@ export function PageCanvas({
   } | null>(null)
 
   const selectedElem = elements.find((el) => el.id === selectedElementIds[0]) || null
+
+  // Xả batch điểm vẽ tự do (pen/highlighter) từ rAF — dùng chung cho pointerrawupdate & pointermove
+  const scheduleFreehandRender = useCallback(() => {
+    if (rafIdRef.current !== null) return
+    rafIdRef.current = requestAnimationFrame(() => {
+      rafIdRef.current = null
+      const activeCanvas = activeCanvasRef.current
+      const batch = pendingMoveQueueRef.current
+      pendingMoveQueueRef.current = []
+
+      if (!activeCanvas || batch.length === 0) return
+      const { activeTool: tool, strokeColor: color, strokeWidth: width, darkMode: dark } =
+        drawStyleRef.current
+      if (tool !== 'pen' && tool !== 'highlighter') return
+      const stream = strokeStreamRef.current
+      if (!stream) return
+
+      // Đẩy HẾT batch (không chỉ điểm cuối): mẫu giữa frame được giữ lại
+      let b = strokeBoundsRef.current
+      for (let i = 0; i < batch.length; i++) {
+        const p = batch[i]
+        stream.push(p)
+        if (!b) b = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
+        else {
+          if (p.x < b.x0) b.x0 = p.x
+          if (p.y < b.y0) b.y0 = p.y
+          if (p.x > b.x1) b.x1 = p.x
+          if (p.y > b.y1) b.y1 = p.y
+        }
+      }
+      strokeBoundsRef.current = b
+
+      // Mở rộng tạm thời bbox cho đuôi dự đoán để xóa sạch bóng ở frame kế
+      const predicted = predictedPointsRef.current
+      let nextDirty = b ? { ...b } : null
+      const snapshot = stream.snapshot()
+      if (predicted.length > 0) {
+        for (let i = 0; i < predicted.length; i++) {
+          const pp = predicted[i]
+          if (!nextDirty) nextDirty = { x0: pp.x, y0: pp.y, x1: pp.x, y1: pp.y }
+          else {
+            if (pp.x < nextDirty.x0) nextDirty.x0 = pp.x
+            if (pp.y < nextDirty.y0) nextDirty.y0 = pp.y
+            if (pp.x > nextDirty.x1) nextDirty.x1 = pp.x
+            if (pp.y > nextDirty.y1) nextDirty.y1 = pp.y
+          }
+        }
+      }
+
+      const prevDirty = previewDirtyBoundsRef.current
+      const clearBox =
+        prevDirty && nextDirty
+          ? {
+              x0: Math.min(prevDirty.x0, nextDirty.x0),
+              y0: Math.min(prevDirty.y0, nextDirty.y0),
+              x1: Math.max(prevDirty.x1, nextDirty.x1),
+              y1: Math.max(prevDirty.y1, nextDirty.y1),
+            }
+          : prevDirty ?? nextDirty
+      previewDirtyBoundsRef.current = nextDirty
+
+      // Chỉ xóa vùng nét đang chiếm (bbox + lề nửa bề rộng nét tối đa + 3px AA) —
+      // phần còn lại của canvas trống sẵn. Dùng trực tiếp drawFreehandStroke.
+      const ctx = activeCanvas.getContext('2d')
+      if (!ctx) return
+      const s = activeCanvas.width / PAGE_WIDTH
+      const pad = (width * (tool === 'highlighter' ? 3 : 1.6)) / 2 + 3
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      if (clearBox) {
+        const x0 = Math.max(0, Math.floor((clearBox.x0 - pad) * s))
+        const y0 = Math.max(0, Math.floor((clearBox.y0 - pad) * s))
+        const x1 = Math.min(activeCanvas.width, Math.ceil((clearBox.x1 + pad) * s))
+        const y1 = Math.min(activeCanvas.height, Math.ceil((clearBox.y1 + pad) * s))
+        ctx.clearRect(x0, y0, x1 - x0, y1 - y0)
+      } else {
+        ctx.clearRect(0, 0, activeCanvas.width, activeCanvas.height)
+      }
+      ctx.setTransform(s, 0, 0, s, 0, 0)
+      const previewPts = predicted.length > 0 ? [...snapshot, ...predicted] : snapshot
+      drawFreehandStroke(ctx, previewPts, tool, color, width, dark)
+    })
+  }, [])
+
+  // Xử lý 1 mẫu điểm vẽ tự do: pen vẽ tăng dần O(1) đồng bộ tức thì (khớp bit-for-bit
+  // với drawVariableWidthStroke: không clearRect, không chờ rAF, 0.000px lệch);
+  // highlighter xếp hàng vẽ 1 lượt trong rAF để giữ opacity đều.
+  const consumeFreehandSample = useCallback(
+    (sample: Point) => {
+      const { activeTool: tool, strokeColor: color, strokeWidth: width, darkMode: dark } =
+        drawStyleRef.current
+      if (tool === 'pen') {
+        const stream = strokeStreamRef.current
+        if (!stream) return
+        if (!stream.push(sample)) return
+        const next = stream.lastAcceptedPoint()
+        if (!next) return
+        const state = liveInkStateRef.current
+        if (!state) return
+
+        // Dùng trực tiếp áp lực đã làm mượt từ StrokeStream (trùng khít IEEE-754 với commit)
+        const rawP =
+          typeof next.pressure === 'number' && Number.isFinite(next.pressure) ? next.pressure : 0.5
+        const nextR = pressureToRadius(rawP, width)
+        state.lastDiameter = nextR * 2
+
+        const activeCanvas = activeCanvasRef.current
+        if (!activeCanvas) return
+        const ctx = activeCanvas.getContext('2d')
+        if (!ctx) return
+        const s = activeCanvas.width / PAGE_WIDTH
+        ctx.setTransform(s, 0, 0, s, 0, 0)
+        ctx.globalAlpha = 1.0
+        ctx.fillStyle = resolveInkColor(color, dark)
+
+        if (!state.hasMoved) {
+          // Bước 1: P[0] -> mid(P[0], P[1]) — trùng khít drawVariableWidthStroke
+          const midX = (state.prevX + next.x) / 2
+          const midY = (state.prevY + next.y) / 2
+          const midR = (state.prevR + nextR) / 2
+          drawIncrementalStraightStep(ctx, state.prevX, state.prevY, state.prevR, midX, midY, midR)
+          state.prevX = midX
+          state.prevY = midY
+          state.prevR = midR
+          state.ctrlX = next.x
+          state.ctrlY = next.y
+          state.ctrlR = nextR
+          state.hasMoved = true
+        } else {
+          // Bước 2: mid(i-1,i) -> (ctrl: P[i]) -> mid(i,i+1) — trùng khít drawVariableWidthStroke
+          const midX = (state.ctrlX + next.x) / 2
+          const midY = (state.ctrlY + next.y) / 2
+          const midR = (state.ctrlR + nextR) / 2
+          drawIncrementalCapsuleStep(
+            ctx,
+            state.prevX,
+            state.prevY,
+            state.prevR,
+            state.ctrlX,
+            state.ctrlY,
+            state.ctrlR,
+            midX,
+            midY,
+            midR
+          )
+          state.prevX = midX
+          state.prevY = midY
+          state.prevR = midR
+          state.ctrlX = next.x
+          state.ctrlY = next.y
+          state.ctrlR = nextR
+        }
+      } else if (tool === 'highlighter') {
+        const queue = pendingMoveQueueRef.current
+        queue.push(sample)
+        if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE)
+        scheduleFreehandRender()
+      }
+    },
+    [scheduleFreehandRender]
+  )
+
+  // Thu nhận mẫu bút thô 200–266Hz (XP-Pen / Windows Ink) trực tiếp trên DOM,
+  // bỏ qua delegation của React và vẽ tăng dần O(1) ngay lập tức.
+  useEffect(() => {
+    const canvas = activeCanvasRef.current
+    if (!canvas) return
+    if (activeTool !== 'pen' && activeTool !== 'highlighter') return
+
+    const onRawUpdate = (ev: Event) => {
+      if (!isDrawingRef.current || isHardwareEraserRef.current) return
+      const pe = ev as PointerEvent
+      if (activePointerIdRef.current !== null && pe.pointerId !== activePointerIdRef.current) return
+      if (pe.buttons === 0) return
+      const m = gestureMetricsRef.current
+      if (!m) return
+      hasRawUpdateRef.current = true
+      const coalesced =
+        typeof pe.getCoalescedEvents === 'function' ? pe.getCoalescedEvents() : []
+      if (coalesced.length > 0) {
+        for (let i = 0; i < coalesced.length; i++) {
+          const ce = coalesced[i]
+          consumeFreehandSample({
+            x: (ce.clientX - m.left) / m.scale,
+            y: (ce.clientY - m.top) / m.scale,
+            pressure: ce.pressure,
+            time: ce.timeStamp,
+          })
+        }
+      } else {
+        consumeFreehandSample({
+          x: (pe.clientX - m.left) / m.scale,
+          y: (pe.clientY - m.top) / m.scale,
+          pressure: pe.pressure,
+          time: pe.timeStamp,
+        })
+      }
+    }
+
+    canvas.addEventListener('pointerrawupdate', onRawUpdate, { passive: true })
+    return () => {
+      canvas.removeEventListener('pointerrawupdate', onRawUpdate)
+    }
+  }, [activeTool, consumeFreehandSample])
+
+  // Kích hoạt Windows OS Hardware Delegated Ink Trail (navigator.ink) khi dùng bút Pen
+  useEffect(() => {
+    if (activeTool !== 'pen') {
+      inkPresenterRef.current = null
+      return
+    }
+    const ink = (navigator as Navigator & { ink?: NavigatorInk }).ink
+    const canvas = activeCanvasRef.current
+    if (!ink || typeof ink.requestPresenter !== 'function' || !canvas) {
+      inkPresenterRef.current = null
+      return
+    }
+    let cancelled = false
+    ink
+      .requestPresenter({ presentationArea: canvas })
+      .then((presenter) => {
+        if (!cancelled) inkPresenterRef.current = presenter
+      })
+      .catch(() => {
+        if (!cancelled) inkPresenterRef.current = null
+      })
+    return () => {
+      cancelled = true
+      inkPresenterRef.current = null
+    }
+  }, [activeTool])
 
   // Close context menu on outside click
   useEffect(() => {
@@ -335,23 +657,24 @@ export function PageCanvas({
     const rc = rough.canvas(canvas)
 
     for (const elem of elements) {
-      drawStaticElement(ctx, rc, elem, handDrawnStyle)
+      drawStaticElement(ctx, rc, elem, handDrawnStyle, darkMode)
     }
 
     // Xóa preview cùng frame static vẽ xong (nét commit): không nháy trắng,
-    // không giật — preview và finished nối nhau liền mạch. An toàn vì canvas
-    // active chỉ chứa nét đang vẽ dở, mà lúc đó elements không đổi nên hàm này
-    // không chạy; mọi đường commit đều đi qua đây sau khi setPages.
-    setupCtx(activeCanvasRef.current)
+    // không giật — preview và finished nối nhau liền mạch. Chỉ xóa khi KHÔNG
+    // đang vẽ nét kế tiếp (tránh viết nhanh trong 1 frame bị xóa mất đầu nét sau).
+    if (!isDrawingRef.current) {
+      setupCtx(activeCanvasRef.current)
+    }
     hasFullPaintRef.current = true
-  }, [elements, handDrawnStyle, canvasBacking])
+  }, [elements, handDrawnStyle, canvasBacking, darkMode])
 
   // Vẽ lại canvas tĩnh, throttle theo frame: kéo nhóm nhiều object liên tục
   // chỉ redraw 1 lần/frame thay vì mỗi pointermove (đỡ jank trang nhiều nét)
   const redrawQueued = useRef(false)
   // Nét vừa commit tăng dần (đã có trên bitmap tĩnh) → effect bỏ qua full redraw.
   // Ghi cả backing + style lúc vẽ để zoom/đổi style là vẽ lại đủ (bitmap cũ sai scale).
-  const paintedIncrementalRef = useRef<{ id: string; backing: number; rough: boolean } | null>(null)
+  const paintedIncrementalRef = useRef<{ id: string; backing: number; rough: boolean; dark: boolean } | null>(null)
   // Static đã vẽ đủ 1 lần chưa (mount paint hoặc full redraw). Commit tăng dần
   // chỉ hợp lệ khi bitmap đã đủ — chưa đủ thì để effect full redraw (tránh trường
   // hợp vẽ trên bitmap trắng rồi skip, mất nét cũ vĩnh viễn).
@@ -369,8 +692,20 @@ export function PageCanvas({
       const canvas = staticCanvasRef.current
       const ctx = setupCtx(canvas, canvasBacking, false)
       if (ctx && canvas) {
-        drawStaticElement(ctx, rough.canvas(canvas), newElem, handDrawnStyle)
-        paintedIncrementalRef.current = { id: newElem.id, backing: canvasBacking, rough: handDrawnStyle }
+        if (newElem.type === 'pen' || newElem.type === 'highlighter') {
+          drawFreehandStroke(
+            ctx,
+            newElem.points,
+            newElem.type,
+            newElem.color,
+            newElem.strokeWidth,
+            darkMode,
+            newElem.opacity
+          )
+        } else {
+          drawStaticElement(ctx, rough.canvas(canvas), newElem, handDrawnStyle, darkMode)
+        }
+        paintedIncrementalRef.current = { id: newElem.id, backing: canvasBacking, rough: handDrawnStyle, dark: darkMode }
       }
     }
     setupCtx(activeCanvasRef.current)
@@ -416,11 +751,15 @@ export function PageCanvas({
         last &&
         last.id === inc.id &&
         canvasBacking === inc.backing &&
-        handDrawnStyle === inc.rough
+        handDrawnStyle === inc.rough &&
+        darkMode === inc.dark
       ) {
         // Nét cuối đã vẽ tăng dần lúc commit → khỏi full redraw, chỉ dọn preview
+        // (bỏ qua nếu user đã đặt bút viết nét mới ngay trong frame này)
         paintedIncrementalRef.current = null
-        setupCtx(activeCanvasRef.current)
+        if (!isDrawingRef.current) {
+          setupCtx(activeCanvasRef.current)
+        }
         return
       }
       paintedIncrementalRef.current = null
@@ -430,31 +769,108 @@ export function PageCanvas({
       cancelAnimationFrame(raf)
       redrawQueued.current = false
     }
-  }, [redrawStaticCanvas, elements, handDrawnStyle, canvasBacking, paintReady])
+  }, [redrawStaticCanvas, elements, handDrawnStyle, canvasBacking, paintReady, darkMode])
 
-  // Get pointer coordinates relative to the page canvas (chia scale khi zoom)
+  const captureGestureMetrics = () => {
+    const rect = activeCanvasRef.current?.getBoundingClientRect()
+    if (!rect) return null
+    const metrics = {
+      left: rect.left,
+      top: rect.top,
+      scale: displayScale(rect, PAGE_WIDTH),
+    }
+    gestureMetricsRef.current = metrics
+    return metrics
+  }
+
+  // Get pointer coordinates relative to the page canvas (chia scale khi zoom).
+  // Trong lúc đang vẽ nét tay sẽ tái sử dụng metrics đã cache để tránh layout read.
   const getCanvasCoords = (e: React.PointerEvent | PointerEvent | React.MouseEvent): Point => {
+    const m = gestureMetricsRef.current
+    const rawPressure = (e as { pressure?: number }).pressure
+    const pressure = typeof rawPressure === 'number' && Number.isFinite(rawPressure) ? rawPressure : 0.5
+    const rawTime = (e as { timeStamp?: number }).timeStamp
+    const time = typeof rawTime === 'number' && Number.isFinite(rawTime) ? rawTime : performance.now()
+    if (m && isDrawingRef.current) {
+      return {
+        x: (e.clientX - m.left) / m.scale,
+        y: (e.clientY - m.top) / m.scale,
+        pressure,
+        time,
+      }
+    }
     const rect = activeCanvasRef.current?.getBoundingClientRect()
     if (!rect) return { x: 0, y: 0 }
     const scale = displayScale(rect, PAGE_WIDTH)
     return {
       x: (e.clientX - rect.left) / scale,
       y: (e.clientY - rect.top) / scale,
-      pressure: (e as any).pressure || 0.5,
-      time: Date.now(),
+      pressure,
+      time,
     }
   }
+
+  // Bbox cache theo id: loại bỏ 99% nét nằm xa con trỏ tẩy/chọn trong O(1)
+  const elementBoundsMap = useMemo(() => {
+    const map = new Map<string, { minX: number; minY: number; maxX: number; maxY: number }>()
+    for (let i = 0; i < elements.length; i++) {
+      const elem = elements[i]
+      if (elem.type === 'rect' || elem.type === 'circle') {
+        const x = elem.x ?? 0
+        const y = elem.y ?? 0
+        const w = elem.width ?? 0
+        const h = elem.height ?? 0
+        map.set(elem.id, {
+          minX: w < 0 ? x + w : x,
+          minY: h < 0 ? y + h : y,
+          maxX: w < 0 ? x : x + w,
+          maxY: h < 0 ? y : y + h,
+        })
+      } else if (elem.points && elem.points.length > 0) {
+        let minX = Infinity
+        let minY = Infinity
+        let maxX = -Infinity
+        let maxY = -Infinity
+        const pts = elem.points
+        for (let j = 0; j < pts.length; j++) {
+          const p = pts[j]
+          if (p.x < minX) minX = p.x
+          if (p.y < minY) minY = p.y
+          if (p.x > maxX) maxX = p.x
+          if (p.y > maxY) maxY = p.y
+        }
+        map.set(elem.id, { minX, minY, maxX, maxY })
+      }
+    }
+    return map
+  }, [elements])
 
   const canvasScaleNow = (): number =>
     displayScale(activeCanvasRef.current?.getBoundingClientRect(), PAGE_WIDTH)
 
-  // Hit test for element selection (ngưỡng chọn chuẩn theo zoom để không bị quá nhạy/khó trúng)
+  // Hit test for element selection (ngưỡng chọn chuẩn theo zoom, tái sử dụng scale đã cache
+  // khi đang vẽ/tẩy + precheck bbox O(1) + khoảng cách bình phương siêu nhanh)
   const hitTestElement = (point: Point): DrawingElement | null => {
-    const scale = canvasScaleNow()
+    const scale = (isDrawingRef.current && gestureMetricsRef.current?.scale) || canvasScaleNow()
     const threshold = Math.max(12, Math.round(18 / Math.max(0.3, scale)))
+    const skipIds = erasedIdsRef.current
 
     for (let i = elements.length - 1; i >= 0; i--) {
       const elem = elements[i]
+      if (skipIds.size > 0 && skipIds.has(elem.id)) continue
+
+      const box = elementBoundsMap.get(elem.id)
+      if (box) {
+        const margin = threshold + elem.strokeWidth
+        if (
+          point.x < box.minX - margin ||
+          point.x > box.maxX + margin ||
+          point.y < box.minY - margin ||
+          point.y > box.maxY + margin
+        ) {
+          continue
+        }
+      }
 
       // Arrow / Line Hit Test
       if ((elem.type === 'arrow' || elem.type === 'line') && elem.points.length >= 2) {
@@ -507,12 +923,16 @@ export function PageCanvas({
           return elem
         }
       }
-      // Pen / Highlighter Hit Test
+      // Pen / Highlighter Hit Test (khoảng cách bình phương, không gọi sqrt)
       else if (elem.points && elem.points.length > 0) {
-        const hit = elem.points.some(
-          (p) => Math.hypot(p.x - point.x, p.y - point.y) <= threshold + elem.strokeWidth
-        )
-        if (hit) return elem
+        const r = threshold + elem.strokeWidth
+        const rSq = r * r
+        const pts = elem.points
+        for (let j = 0; j < pts.length; j++) {
+          const dx = pts[j].x - point.x
+          const dy = pts[j].y - point.y
+          if (dx * dx + dy * dy <= rSq) return elem
+        }
       }
     }
     return null
@@ -553,18 +973,31 @@ export function PageCanvas({
 
   // Pointer Down Handler
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (e.button === 2) return // Ignore right-clicks here; handled by onContextMenu
+    if (e.button === 2 || e.button === 1) return // Ignore right/middle clicks
 
     const point = getCanvasCoords(e)
 
-    // Mode: Eraser
-    if (activeTool === 'eraser') {
+    // Mode: Eraser (hoặc lật đuôi bút tẩy phần cứng trên XP-Pen / Windows Ink)
+    const isPenTailEraser =
+      (activeTool === 'pen' || activeTool === 'highlighter') &&
+      e.pointerType === 'pen' &&
+      (e.button === 5 || (e.buttons & 32) !== 0)
+    if (activeTool === 'eraser' || isPenTailEraser) {
+      e.preventDefault()
+      isHardwareEraserRef.current = isPenTailEraser
       isDrawingRef.current = true
+      activePointerIdRef.current = e.pointerId
       startPointRef.current = point
+      erasedIdsRef.current.clear()
+      eraserDirtyRef.current = false
+      eraserPrevRingPosRef.current = null
+      eraserRingPosRef.current = point
+      captureGestureMetrics()
       try {
         e.currentTarget.setPointerCapture(e.pointerId)
       } catch {}
       eraseAtPoint(point)
+      scheduleEraserFrame()
       return
     }
 
@@ -675,37 +1108,166 @@ export function PageCanvas({
     // (không reset stream/seed giữa chừng); gesture treo thì pointer mới takeover sạch
     const owner = activePointerIdRef.current
     if (isDrawingRef.current && owner !== null && owner !== e.pointerId) return
+    if (activeTool === 'pen' || activeTool === 'highlighter') {
+      // Chặn text-selection / Windows Ink press-and-hold / mouse emulation khi viết bằng bút
+      e.preventDefault()
+    }
     activePointerIdRef.current = e.pointerId
     isDrawingRef.current = true
     activeDrawingSeedRef.current = Math.floor(Math.random() * 10000000) + 1
-    e.currentTarget.setPointerCapture(e.pointerId)
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {}
+    captureGestureMetrics()
     startPointRef.current = point
 
     if (activeTool === 'pen' || activeTool === 'highlighter') {
-      const stream = new StrokeStream()
+      const stream = new StrokeStream(STROKE_SIMPLIFY_EPSILON, {
+        trackPressure: activeTool === 'pen',
+        isPen: e.pointerType === 'pen',
+        stabilize: true,
+        directAppend: activeTool === 'pen',
+      })
       stream.push(point)
       strokeStreamRef.current = stream
-      strokeBoundsRef.current = { x0: point.x, y0: point.y, x1: point.x, y1: point.y }
+      if (activeTool === 'pen') {
+        const p0 = stream.lastAcceptedPoint()
+        const p0P =
+          typeof p0?.pressure === 'number' && Number.isFinite(p0.pressure) ? p0.pressure : 0.5
+        const r0 = pressureToRadius(p0P, strokeWidth)
+        liveInkStateRef.current = p0
+          ? {
+              prevX: p0.x,
+              prevY: p0.y,
+              prevR: r0,
+              ctrlX: p0.x,
+              ctrlY: p0.y,
+              ctrlR: r0,
+              lastDiameter: r0 * 2,
+              hasMoved: false,
+            }
+          : null
+      } else {
+        liveInkStateRef.current = null
+      }
+      const initBounds = { x0: point.x, y0: point.y, x1: point.x, y1: point.y }
+      strokeBoundsRef.current = initBounds
+      previewDirtyBoundsRef.current = { ...initBounds }
+      predictedPointsRef.current = []
       pendingMoveQueueRef.current = []
+      hasRawUpdateRef.current = false
+
+      // Vẽ ngay điểm chấm đầu tiên trên activeCanvas (không chờ rAF) để mực bám
+      // tức thì khi đặt ngòi XP-Pen, viết dấu tiếng Việt mượt như OneNote.
+      const activeCanvas = activeCanvasRef.current
+      const ctx = setupCtx(activeCanvas, canvasBacking, true)
+      if (ctx) {
+        drawFreehandStroke(
+          ctx,
+          stream.snapshot(),
+          activeTool,
+          strokeColor,
+          strokeWidth,
+          darkMode
+        )
+      }
     }
   }
 
-  // Eraser Tool (xoá cả nét vẽ lẫn ảnh paste nằm dưới)
+  // Eraser Tool (gom xóa theo đợt + dirty-rect ring + tối đa 1 redraw/frame → hết lag hoàn toàn)
   const eraseAtPoint = (point: Point) => {
     const hit = hitTestElement(point)
-    if (hit) {
-      onRemoveElement(hit.id)
-      if (selectedElementIds.includes(hit.id)) {
-        onSelectElements(selectedElementIds.filter((id) => id !== hit.id))
-      }
-      return
+    if (hit && !hit.isLocked && !erasedIdsRef.current.has(hit.id)) {
+      erasedIdsRef.current.add(hit.id)
+      eraserDirtyRef.current = true
     }
-    const hitImg = hitTestImage(point)
-    if (hitImg && onRemoveImage) {
-      onRemoveImage(hitImg.id)
-      if (selectedImageIds.includes(hitImg.id)) {
-        onSelectImages(selectedImageIds.filter((id) => id !== hitImg.id))
+  }
+
+  const scheduleEraserFrame = () => {
+    if (eraserRafRef.current !== null) return
+    eraserRafRef.current = requestAnimationFrame(() => {
+      eraserRafRef.current = null
+      // 1. Chỉ vẽ lại staticCanvas khi CÓ nét mới bị gạch trong frame này (tối đa 1 lần/frame)
+      if (eraserDirtyRef.current) {
+        eraserDirtyRef.current = false
+        const staticCanvas = staticCanvasRef.current
+        const sctx = setupCtx(staticCanvas)
+        if (sctx && staticCanvas) {
+          let rc: ReturnType<typeof rough.canvas> | null = null
+          const skip = erasedIdsRef.current
+          for (let i = 0; i < elements.length; i++) {
+            const elem = elements[i]
+            if (skip.has(elem.id)) continue
+            if (elem.type === 'pen' || elem.type === 'highlighter') {
+              drawFreehandStroke(
+                sctx,
+                elem.points,
+                elem.type,
+                elem.color,
+                elem.strokeWidth,
+                darkMode,
+                elem.opacity
+              )
+            } else {
+              if (!rc) rc = rough.canvas(staticCanvas)
+              drawStaticElement(sctx, rc, elem, handDrawnStyle, darkMode)
+            }
+          }
+        }
       }
+      // 2. Di chuyển vòng tẩy hồng bằng dirty-rect nhỏ (không clear cả canvas 14M px!)
+      const activeCanvas = activeCanvasRef.current
+      if (!activeCanvas) return
+      const ctx = activeCanvas.getContext('2d')
+      if (!ctx) return
+      const s = activeCanvas.width / PAGE_WIDTH
+      const prev = eraserPrevRingPosRef.current
+      const pad = 18
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      if (prev) {
+        const x0 = Math.max(0, Math.floor((prev.x - pad) * s))
+        const y0 = Math.max(0, Math.floor((prev.y - pad) * s))
+        const x1 = Math.min(activeCanvas.width, Math.ceil((prev.x + pad) * s))
+        const y1 = Math.min(activeCanvas.height, Math.ceil((prev.y + pad) * s))
+        ctx.clearRect(x0, y0, x1 - x0, y1 - y0)
+      }
+      const cur = eraserRingPosRef.current
+      if (cur && isDrawingRef.current) {
+        ctx.setTransform(s, 0, 0, s, 0, 0)
+        ctx.beginPath()
+        ctx.arc(cur.x, cur.y, 14, 0, Math.PI * 2)
+        ctx.fillStyle = 'rgba(244, 114, 182, 0.25)'
+        ctx.fill()
+        ctx.strokeStyle = 'rgba(236, 72, 153, 0.8)'
+        ctx.lineWidth = 1.5
+        ctx.stroke()
+        eraserPrevRingPosRef.current = { x: cur.x, y: cur.y }
+      } else {
+        eraserPrevRingPosRef.current = null
+      }
+    })
+  }
+
+  const commitEraserSweep = () => {
+    if (eraserRafRef.current !== null) {
+      cancelAnimationFrame(eraserRafRef.current)
+      eraserRafRef.current = null
+    }
+    eraserDirtyRef.current = false
+    eraserRingPosRef.current = null
+    eraserPrevRingPosRef.current = null
+    const ids = Array.from(erasedIdsRef.current)
+    erasedIdsRef.current.clear()
+    setupCtx(activeCanvasRef.current)
+    if (ids.length === 0) return
+    if (onRemoveElements) {
+      onRemoveElements(ids)
+    } else {
+      for (const id of ids) onRemoveElement(id)
+    }
+    if (selectedElementIds.some((id) => ids.includes(id))) {
+      const idSet = new Set(ids)
+      onSelectElements(selectedElementIds.filter((id) => !idSet.has(id)))
     }
   }
 
@@ -776,14 +1338,21 @@ export function PageCanvas({
     const mover = activePointerIdRef.current
     if (mover !== null && mover !== e.pointerId) return
 
-    if (activeTool === 'eraser') {
+    // Windows + XP-Pen: khi nhấc bút rất nhanh ra khỏi vùng cảm ứng, đôi lúc
+    // driver không phát pointerup mà gửi move với buttons === 0 → tự chốt nét sạch.
+    if (e.pointerType === 'pen' && e.buttons === 0) {
+      handlePointerUp(e)
+      return
+    }
+
+    if (activeTool === 'eraser' || isHardwareEraserRef.current) {
       eraseAtPoint(point)
-      // Interpolate along the sweep trajectory so quick mouse sweeps delete everything crossed
+      // Interpolate along the sweep trajectory so quick sweeps delete everything crossed
       if (startPointRef.current) {
         const p1 = startPointRef.current
         const dist = Math.hypot(point.x - p1.x, point.y - p1.y)
-        if (dist > 8) {
-          const steps = Math.min(12, Math.floor(dist / 6))
+        if (dist > 10) {
+          const steps = Math.min(8, Math.floor(dist / 8))
           for (let i = 1; i < steps; i++) {
             eraseAtPoint({
               x: p1.x + (point.x - p1.x) * (i / steps),
@@ -793,55 +1362,102 @@ export function PageCanvas({
         }
       }
       startPointRef.current = point
-
-      // Draw subtle eraser feedback ring on active canvas
-      const activeCtx = setupCtx(activeCanvasRef.current)
-      if (activeCtx) {
-        activeCtx.beginPath()
-        activeCtx.arc(point.x, point.y, 14, 0, Math.PI * 2)
-        activeCtx.fillStyle = 'rgba(244, 114, 182, 0.25)'
-        activeCtx.fill()
-        activeCtx.strokeStyle = 'rgba(236, 72, 153, 0.8)'
-        activeCtx.lineWidth = 1.5
-        activeCtx.stroke()
-      }
+      eraserRingPosRef.current = point
+      scheduleEraserFrame()
       return
     }
 
     const queue = pendingMoveQueueRef.current
     if (activeTool === 'pen' || activeTool === 'highlighter') {
-      // Chromium chỉ phát 1 pointermove/frame dù bút/chuột lấy mẫu 125–1000Hz →
-      // vẽ nhanh chỉ còn ~60 mẫu/s, chữ bị góc cạnh/giật. getCoalescedEvents()
-      // trả lại toàn bộ mẫu bị gộp (kiểu app vẽ gốc), rect đo 1 lần cho cả lô.
       const native = e.nativeEvent
-      const coalesced =
-        typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : []
-      if (coalesced.length > 1) {
-        const rect = activeCanvasRef.current?.getBoundingClientRect()
-        if (rect) {
-          const scale = displayScale(rect, PAGE_WIDTH)
-          for (const ce of coalesced) {
-            queue.push({
-              x: (ce.clientX - rect.left) / scale,
-              y: (ce.clientY - rect.top) / scale,
-            })
+      const m = gestureMetricsRef.current
+      // Chỉ đẩy từ pointermove khi driver không phát pointerrawupdate (tránh trùng/ngược thứ tự)
+      if (!hasRawUpdateRef.current) {
+        const coalesced =
+          typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : []
+        if (coalesced.length > 1) {
+          if (m) {
+            for (const ce of coalesced) {
+              consumeFreehandSample({
+                x: (ce.clientX - m.left) / m.scale,
+                y: (ce.clientY - m.top) / m.scale,
+                pressure: ce.pressure,
+                time: ce.timeStamp,
+              })
+            }
+          } else {
+            const rect = activeCanvasRef.current?.getBoundingClientRect()
+            if (rect) {
+              const scale = displayScale(rect, PAGE_WIDTH)
+              for (const ce of coalesced) {
+                consumeFreehandSample({
+                  x: (ce.clientX - rect.left) / scale,
+                  y: (ce.clientY - rect.top) / scale,
+                  pressure: ce.pressure,
+                  time: ce.timeStamp,
+                })
+              }
+            } else {
+              consumeFreehandSample(point)
+            }
           }
         } else {
-          queue.push(point)
+          consumeFreehandSample(point)
         }
-      } else {
-        queue.push(point)
       }
-    } else {
-      queue.push(point)
+
+      // Highlighter dùng luồng 1-pass rAF + điểm dự đoán để tránh chồng alpha.
+      // Pen vẽ tăng dần O(1) đồng bộ ngay trong consumeFreehandSample nên KHÔNG clearRect/rAF lại!
+      if (activeTool === 'highlighter') {
+        if (typeof native.getPredictedEvents === 'function') {
+          const predicted = native.getPredictedEvents()
+          if (predicted.length > 0 && m) {
+            const anchor = queue[queue.length - 1] ?? point
+            const predPts: Point[] = []
+            const limit = Math.min(2, predicted.length)
+            for (let i = 0; i < limit; i++) {
+              const pe = predicted[i]
+              const px = (pe.clientX - m.left) / m.scale
+              const py = (pe.clientY - m.top) / m.scale
+              const dist = Math.hypot(px - anchor.x, py - anchor.y)
+              if (dist > 2.5 && dist <= MAX_PREDICT_LEAD_PX) {
+                predPts.push({ x: px, y: py })
+              }
+            }
+            predictedPointsRef.current = predPts
+          } else {
+            predictedPointsRef.current = []
+          }
+        } else {
+          predictedPointsRef.current = []
+        }
+        scheduleFreehandRender()
+      } else if (activeTool === 'pen' && !isHardwareEraserRef.current) {
+        // Ủy thác vệt mực dẫn đầu xuống Windows DWM / DirectComposition Hardware DirectInk
+        const presenter = inkPresenterRef.current
+        if (presenter && e.nativeEvent.isTrusted) {
+          const scale = gestureMetricsRef.current?.scale ?? 1
+          const diameter = Math.max(
+            1,
+            (liveInkStateRef.current?.lastDiameter ?? strokeWidth) * scale
+          )
+          try {
+            presenter.updateInkTrailStartPoint(e.nativeEvent, {
+              color: resolveInkColor(strokeColor, darkMode),
+              diameter,
+            })
+          } catch {}
+        }
+      }
+      return
     }
+    queue.push(point)
     if (queue.length > MAX_QUEUE) queue.splice(0, queue.length - MAX_QUEUE)
 
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
         const activeCanvas = activeCanvasRef.current
-        // Xả HẾT điểm dồn trong frame (không chỉ điểm cuối): viết nhanh không
-        // rớt mẫu giữa chừng → góc cua đầy đủ, hết rung
+        // Xả HẾT điểm dồn trong frame (không chỉ điểm cuối)
         const batch = pendingMoveQueueRef.current
         pendingMoveQueueRef.current = []
         rafIdRef.current = null
@@ -849,57 +1465,12 @@ export function PageCanvas({
         if (!activeCanvas || batch.length === 0) return
         const currentP = batch[batch.length - 1]
 
-        if (activeTool === 'pen' || activeTool === 'highlighter') {
-          const stream = strokeStreamRef.current
-          if (!stream) return
-          // Đẩy HẾT batch (không chỉ điểm cuối): mẫu giữa frame được giữ lại
-          let b = strokeBoundsRef.current
-          for (const p of batch) {
-            stream.push(p)
-            if (!b) b = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }
-            else {
-              if (p.x < b.x0) b.x0 = p.x
-              if (p.y < b.y0) b.y0 = p.y
-              if (p.x > b.x1) b.x1 = p.x
-              if (p.y > b.y1) b.y1 = p.y
-            }
-          }
-          strokeBoundsRef.current = b
-          const previewElem: DrawingElement = {
-            id: 'preview',
-            type: activeTool,
-            points: stream.snapshot(),
-            color: strokeColor,
-            strokeWidth,
-            opacity: activeTool === 'highlighter' ? 0.35 : 1.0,
-          }
-          // Chỉ xóa vùng nét đang chiếm (bbox + lề nửa bề rộng nét + 2px AA) —
-          // phần còn lại của canvas trống sẵn. Cùng routine vẽ với nét commit.
-          const ctx = activeCanvas.getContext('2d')
-          if (!ctx) return
-          const s = activeCanvas.width / PAGE_WIDTH
-          const pad = (strokeWidth * (activeTool === 'highlighter' ? 3 : 1)) / 2 + 2
-          ctx.setTransform(1, 0, 0, 1, 0, 0)
-          if (b) {
-            const x0 = Math.max(0, Math.floor((b.x0 - pad) * s))
-            const y0 = Math.max(0, Math.floor((b.y0 - pad) * s))
-            const x1 = Math.min(activeCanvas.width, Math.ceil((b.x1 + pad) * s))
-            const y1 = Math.min(activeCanvas.height, Math.ceil((b.y1 + pad) * s))
-            ctx.clearRect(x0, y0, x1 - x0, y1 - y0)
-          } else {
-            ctx.clearRect(0, 0, activeCanvas.width, activeCanvas.height)
-          }
-          ctx.setTransform(s, 0, 0, s, 0, 0)
-          drawStaticElement(ctx, rough.canvas(activeCanvas), previewElem, handDrawnStyle)
-          return
-        }
-
         const activeCtx = setupCtx(activeCanvas)
         if (!activeCtx) return
         const rc = rough.canvas(activeCanvas)
 
         const roughOpts: any = {
-          stroke: strokeColor,
+          stroke: resolveInkColor(strokeColor, darkMode),
           strokeWidth,
           roughness: handDrawnStyle ? 1.0 : 0,
           bowing: handDrawnStyle ? 0.8 : 0,
@@ -1010,15 +1581,17 @@ export function PageCanvas({
       return
     }
 
-    if (activeTool === 'eraser') {
+    if (activeTool === 'eraser' || isHardwareEraserRef.current) {
       if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return
       activePointerIdRef.current = null
       isDrawingRef.current = false
+      isHardwareEraserRef.current = false
       startPointRef.current = null
+      gestureMetricsRef.current = null
       try {
         e.currentTarget.releasePointerCapture(e.pointerId)
       } catch {}
-      setupCtx(activeCanvasRef.current)
+      commitEraserSweep()
       return
     }
 
@@ -1026,6 +1599,9 @@ export function PageCanvas({
     if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return
     activePointerIdRef.current = null
     isDrawingRef.current = false
+    liveInkStateRef.current = null
+    predictedPointsRef.current = []
+    previewDirtyBoundsRef.current = null
 
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current)
@@ -1037,6 +1613,10 @@ export function PageCanvas({
     // không cảm giác giật khi thả bút. Các nhánh return sớm bên dưới tự xóa.
 
     const rawEnd = getCanvasCoords(e)
+    gestureMetricsRef.current = null
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId)
+    } catch {}
     const sp = startPointRef.current || rawEnd
     // Xả nốt move dồn sau frame preview cuối (pointerup thường tới sau vài event
     // chưa kịp vẽ/preview) để nét commit không cụt đoạn cuối.
@@ -1171,6 +1751,10 @@ export function PageCanvas({
 
     strokeStreamRef.current = null
     startPointRef.current = null
+    strokeBoundsRef.current = null
+    previewDirtyBoundsRef.current = null
+    predictedPointsRef.current = []
+    gestureMetricsRef.current = null
 
     // Auto-switch to select ONLY for shape tools (rect, circle, arrow, line) when tool lock is false!
     // Pen and Highlighter ALWAYS remain active so user can write handwriting continuously!
@@ -1183,6 +1767,55 @@ export function PageCanvas({
     if (!isToolLocked && isShapeTool && onAutoSwitchToSelect) {
       onAutoSwitchToSelect()
     }
+  }
+
+  // Khi Windows Ink / lòng bàn tay hủy pointer (pointercancel) hoặc mất capture
+  // (lostpointercapture): chốt nét đang dở hoặc dọn sạch state để không bị kẹt nét!
+  const handlePointerCancel = (e: React.PointerEvent) => {
+    if (activeTool === 'select') {
+      if (isMarqueeRef.current) {
+        isMarqueeRef.current = false
+        marqueeStartRef.current = null
+        setMarquee(null)
+      }
+      isDraggingObjectRef.current = false
+      dragStartCoordsRef.current = null
+      initialGroupRef.current = null
+      return
+    }
+    if (!isDrawingRef.current) return
+    if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return
+
+    if (activeTool === 'eraser' || isHardwareEraserRef.current) {
+      activePointerIdRef.current = null
+      isDrawingRef.current = false
+      isHardwareEraserRef.current = false
+      startPointRef.current = null
+      gestureMetricsRef.current = null
+      commitEraserSweep()
+      return
+    }
+
+    if (activeTool === 'pen' || activeTool === 'highlighter') {
+      handlePointerUp(e)
+      return
+    }
+
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current)
+      rafIdRef.current = null
+    }
+    activePointerIdRef.current = null
+    isDrawingRef.current = false
+    strokeStreamRef.current = null
+    liveInkStateRef.current = null
+    startPointRef.current = null
+    strokeBoundsRef.current = null
+    previewDirtyBoundsRef.current = null
+    predictedPointsRef.current = []
+    pendingMoveQueueRef.current = []
+    gestureMetricsRef.current = null
+    setupCtx(activeCanvasRef.current)
   }
 
   // Handle Resize for Shapes & Arrow Curvature
@@ -1395,6 +2028,7 @@ export function PageCanvas({
     textBoxes,
     pageId,
     onRemoveElement,
+  onRemoveElements,
     onRemoveImage,
     onDuplicateImage,
     onDeleteTextBox,
@@ -1471,7 +2105,9 @@ export function PageCanvas({
       ref={pageWrapRef}
       className={`page-drawing-layer ${
         activeTool !== 'select' && activeTool !== 'text' ? 'is-active-drawing' : ''
-      } ${activeTool === 'eraser' ? 'is-eraser-mode' : ''}`}
+      } ${activeTool === 'eraser' ? 'is-eraser-mode' : ''} ${
+        activeTool === 'pen' ? 'is-pen-mode' : ''
+      } ${activeTool === 'highlighter' ? 'is-highlighter-mode' : ''}`}
       style={{
         width: `${PAGE_WIDTH}px`,
         height: `${PAGE_HEIGHT}px`,
@@ -1482,6 +2118,7 @@ export function PageCanvas({
         // vì z-index:auto sẽ bị layer ảnh (z3) đè lên dù nằm trước trong DOM.
         zIndex: 4,
         pointerEvents: activeTool === 'text' ? 'none' : 'auto',
+        cursor: writingCursor,
       }}
       onContextMenu={handleCanvasContextMenu}
     >
@@ -1498,13 +2135,18 @@ export function PageCanvas({
         ref={activeCanvasRef}
         width={Math.round(PAGE_WIDTH * canvasBacking)}
         height={Math.round(PAGE_HEIGHT * canvasBacking)}
-        className={`drawing-canvas active-canvas ${activeTool === 'eraser' ? 'is-eraser-mode' : ''}`}
+        className={`drawing-canvas active-canvas ${activeTool === 'eraser' ? 'is-eraser-mode' : ''} ${
+          activeTool === 'pen' ? 'is-pen-mode' : ''
+        } ${activeTool === 'highlighter' ? 'is-highlighter-mode' : ''}`}
         style={{
           pointerEvents: activeTool === 'text' ? 'none' : 'auto',
+          cursor: writingCursor,
         }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         onDoubleClick={handleCanvasDoubleClick}
       />
 
@@ -1968,7 +2610,7 @@ export function PageCanvas({
           const closeMenu = () => setContextMenuPos(null)
           return (
             <div
-              className="object-context-menu"
+              className={`object-context-menu ${darkMode ? 'mybook-dark' : ''}`}
               style={{
                 position: 'fixed',
                 left: `${contextMenuPos.x}px`,
